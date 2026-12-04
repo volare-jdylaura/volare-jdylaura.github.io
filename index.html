@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1767b8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Volare">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Volare</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<linearGradient id="lg-naranja" x1="0" x2="1"><stop offset="0" stop-color="#6e331d"/><stop offset=".38" stop-color="#cb6032"/><stop offset=".56" stop-color="#e08a62"/><stop offset=".8" stop-color="#cb6032"/><stop offset="1" stop-color="#6e331d"/></linearGradient>
+<linearGradient id="lg-gris" x1="0" x2="1"><stop offset="0" stop-color="#5d6164"/><stop offset=".38" stop-color="#999fa3"/><stop offset=".56" stop-color="#c0c7cc"/><stop offset=".8" stop-color="#999fa3"/><stop offset="1" stop-color="#5d6164"/></linearGradient>
+<linearGradient id="lid-naranja" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dc9072"/><stop offset="1" stop-color="#cf6a3e"/></linearGradient>
+<linearGradient id="lid-gris" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b9c0c5"/><stop offset="1" stop-color="#a3a9ad"/></linearGradient>
+<linearGradient id="botaG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9aa1a9"/><stop offset="1" stop-color="#5f666e"/></linearGradient>
+<linearGradient id="camG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4b525c"/><stop offset="1" stop-color="#20242b"/></linearGradient>
+<radialGradient id="vidG" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#8fd0ff"/><stop offset=".55" stop-color="#1d5d96"/><stop offset="1" stop-color="#0a2340"/></radialGradient>
+<linearGradient id="cieloG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fb8f2"/><stop offset="1" stop-color="#d9efff"/></linearGradient>
+<clipPath id="ojoI" clipPathUnits="userSpaceOnUse"><circle cx="179.5" cy="341" r="70"/></clipPath>
+<clipPath id="ojoD" clipPathUnits="userSpaceOnUse"><circle cx="418.5" cy="341" r="70"/></clipPath>
+<symbol id="i-hoy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="i-ruta" viewBox="0 0 24 24"><path d="M5 20c0-5 14-4 14-10" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/><circle cx="5" cy="20" r="2" fill="currentColor"/><path d="M19 3a4 4 0 0 1 4 4c0 3-4 7-4 7s-4-4-4-7a4 4 0 0 1 4-4z" fill="currentColor"/></symbol>
+<symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 2v5h5M9 12h7M9 16h7" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+<symbol id="i-mon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 9c-.5-1.2-1.6-1.8-3-1.8-1.7 0-3 .9-3 2.3 0 3.2 6 1.6 6 4.8 0 1.4-1.3 2.4-3 2.4-1.5 0-2.7-.7-3.2-2M12 5.5v2M12 16.8v1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-mas" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.2" fill="currentColor"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><circle cx="19" cy="12" r="2.2" fill="currentColor"/></symbol>
+</defs></svg>
+
+<header id="cab">
+  <button id="atras" class="atras" hidden aria-label="Atrás">‹</button>
+  <div id="cabMasc" class="av"></div>
+  <div class="tit"><b id="titulo">Volare</b><small id="subtitulo"></small></div>
+</header>
+<div id="banda" hidden></div>
+<main id="pant" tabindex="-1"></main>
+
+<nav id="tabs" aria-label="Secciones">
+  <a href="#/hoy" data-tab="hoy"><svg><use href="#i-hoy"/></svg>Hoy</a>
+  <a href="#/ruta" data-tab="ruta"><svg><use href="#i-ruta"/></svg>Ruta</a>
+  <a href="#/docs" data-tab="docs"><svg><use href="#i-doc"/></svg>Documentos</a>
+  <a href="#/moneda" data-tab="moneda"><svg><use href="#i-mon"/></svg>Moneda</a>
+  <a href="#/mas" data-tab="mas"><svg><use href="#i-mas"/></svg>Más</a>
+</nav>
+
+<div id="velo" hidden></div>
+<section id="ven" hidden role="dialog" aria-modal="true" aria-labelledby="venT">
+  <button class="x" data-cerrar aria-label="Cerrar">✕</button>
+  <h2 id="venT"></h2>
+  <div id="venC"></div>
+  <button class="cerrar" data-cerrar>CERRAR</button>
+</section>
+<input type="file" id="archivo" hidden>
+
+<script src="lib/jszip.min.js"></script>
+<script src="mascota.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
