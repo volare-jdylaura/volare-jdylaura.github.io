@@ -111,3 +111,6 @@ select,input[type=number],input[type=text],textarea{font:inherit;font-size:17px;
 .lista-mas button{display:flex;justify-content:space-between;align-items:center;width:100%;background:#fff;border:1px solid var(--borde);border-radius:14px;padding:14px;margin-bottom:8px;font-size:17px;font-weight:700;cursor:pointer;text-align:left;min-height:56px}
 .camino-t{font-size:22px;font-weight:800;text-align:center;margin:4px 0 0}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.ayu{border:1px solid var(--borde);border-radius:12px;padding:2px 12px;margin:8px 0;background:#fff}
+.ayu summary{cursor:pointer;font-weight:700;padding:11px 0;font-size:16px;color:var(--azul)}
+.ayu ol{margin:2px 0 8px;padding-left:22px}.ayu li{margin:6px 0;font-size:16px}

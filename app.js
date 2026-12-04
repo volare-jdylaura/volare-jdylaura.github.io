@@ -1,7 +1,7 @@
 /* Volare v0.1 · app de viajes que funciona sin internet. Hecha por Claude para Juan David y Laura. */
 (function () {
 'use strict';
-const VERSION_APP = '0.1.0';
+const VERSION_APP = '0.1.1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const M = (e, o) => window.VolareMascota.masc(e, o);
@@ -358,9 +358,39 @@ const ANIM = {
   planetita: `<svg viewBox="0 0 200 200" style="width:220px;display:block;margin:0 auto"><g style="transform-origin:100px 100px;animation:gira 7s linear infinite"><circle cx="100" cy="100" r="80" fill="#8fd0ff"/><circle cx="100" cy="100" r="46" fill="#a3c46b"/>${[0, 60, 120, 180, 240, 300].map(a => `<rect x="96" y="10" width="8" height="26" fill="#7a5c43" transform="rotate(${a} 100 100)"/>`).join('')}</g><circle cx="92" cy="88" r="7" fill="#c9562a"/><circle cx="108" cy="88" r="7" fill="#c9562a"/><style>@keyframes gira{to{transform:rotate(360deg)}}</style></svg><p class="peq">Dibujo: los dos de pie sobre un mundo pequeño.</p>`
 };
 
+/* ---------- Ayuda para escoger el archivo del viaje (aprobada el 4-dic: en iPhone lo compartido no aparece) ---------- */
+const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const esAndroid = () => /android/i.test(navigator.userAgent);
+function ayudaAgregar() {
+  let h = `<p>Escojan el archivo del viaje que les dejó Claude en Google Drive. Termina en <b>.zip</b> (o en <b>.json</b>, si es solo un cambio en el itinerario).</p>`;
+  if (esIOS()) h += `<div class="ojo"><b>En iPhone</b>, la ventana de archivos solo muestra su <b>Mi unidad</b> de Drive y lo que está <b>En mi iPhone</b>. Lo que otra persona les comparte no aparece ahí, aunque sí se vea en la app Drive.</div>
+    <p><b>Camino:</b> toquen el botón azul de abajo › <b>Explorar</b> (abajo a la derecha) › <b>Drive</b> › la carpeta <b>Volare</b> › el archivo. Si arriba ya dice <b>Drive</b>, busquen de una vez la carpeta.</p>
+    <details class="ayu"><summary>¿No aparece la carpeta Volare? Créenle un acceso directo (una sola vez)</summary><ol>
+      <li>Abran la app <b>Drive</b> y toquen <b>Compartidos</b>, abajo.</li>
+      <li>A la derecha de la carpeta <b>Volare</b>, toquen los tres puntitos.</li>
+      <li>Toquen <b>Agregar acceso directo a Drive</b> (puede decir <b>Añadir acceso directo a Drive</b>).</li>
+      <li>Con <b>Mi unidad</b> a la vista, toquen <b>Agregar</b>.</li>
+      <li>Vuelvan a Volare y toquen otra vez <b>+ Agregar viaje</b>.</li></ol>
+      <p class="peq">Lo que se suba después a esa carpeta les aparece solo, sin repetir esto.</p></details>
+    <details class="ayu"><summary>¿Tampoco así? Guarden una copia en el iPhone</summary><ol>
+      <li>En la app <b>Drive</b>, entren a la carpeta <b>Volare</b>.</li>
+      <li>A la derecha del archivo, toquen los tres puntitos y luego <b>Abrir en</b> (puede decir <b>Enviar una copia</b>).</li>
+      <li>Toquen <b>Guardar en Archivos</b>, luego <b>En mi iPhone</b> y luego <b>Guardar</b>.</li>
+      <li>Vuelvan a Volare: <b>+ Agregar viaje</b> › botón azul › <b>Explorar</b> › <b>En mi iPhone</b> › el archivo.</li></ol>
+      <p class="peq">Esta copia no se actualiza sola: con cada cambio del viaje hay que repetirlo.</p></details>`;
+  else if (esAndroid()) h += `<p><b>Camino:</b> toquen el botón azul de abajo › en la ventana de archivos, las tres rayitas (☰) de arriba a la izquierda › <b>Drive</b> › la carpeta <b>Volare</b> › el archivo.</p>
+    <details class="ayu"><summary>¿No aparece la carpeta Volare?</summary><ol>
+      <li>Abran la app <b>Drive</b> y toquen <b>Compartidos</b>, abajo.</li>
+      <li>A la derecha de la carpeta <b>Volare</b>, toquen los tres puntitos (⋮).</li>
+      <li>Toquen <b>Agregar acceso directo a Drive</b> y luego <b>Agregar</b>.</li>
+      <li>Vuelvan a Volare y toquen otra vez <b>+ Agregar viaje</b>.</li></ol></details>`;
+  return h + `<button class="btn" data-accion="escoger" style="margin-top:12px">Escoger el archivo</button>`;
+}
+
 /* ---------- Acciones ---------- */
 async function accion(a, id, el) {
-  if (a === 'agregar') { $('#archivo').value = ''; $('#archivo').click(); }
+  if (a === 'agregar') ventanilla('Agregar un viaje', ayudaAgregar());
+  else if (a === 'escoger') { cerrarVen(); $('#archivo').value = ''; $('#archivo').click(); }
   else if (a === 'abrir') { LS.set('volare_activo', id); await cargar(); ir('#/hoy'); }
   else if (a === 'archivar') ventanilla('¿Archivar este viaje?', `<p>Se borran de este celular los documentos del viaje. El viaje queda en <b>Históricos</b>, con sus fechas y su itinerario.</p><p>Google Drive y la carpeta de respaldo no se tocan.</p><div class="fila2"><button class="btn g" data-cerrar>Cancelar</button><button class="btn" data-accion="archivarSi" data-id="${esc(id)}">Sí, archivar</button></div>`);
   else if (a === 'archivarSi') { await borrarDocs(id); const v = await dget('viajes', id); v._estado = 'archivado'; await dput('viajes', v); cerrarVen(); await cargar(); ir('#/historicos'); }
