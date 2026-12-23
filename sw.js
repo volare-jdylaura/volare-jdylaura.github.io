@@ -1,14 +1,9 @@
-/* Volare: guarda la app en el celular para que funcione sin internet. */
-const CACHE = 'volare-0.1.1';
-const ARCHIVOS = ['./', 'index.html', 'styles.css', 'app.js', 'mascota.js', 'lib/jszip.min.js', 'img/cuerpo-naranja.webp', 'img/cuerpo-gris.webp', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS.map(u => new Request(u, { cache: 'reload' }))))); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
-self.addEventListener('message', e => { if (e.data === 'saltar') self.skipWaiting(); });
-self.addEventListener('fetch', e => {
-  const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request).then(res => {
-    if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(e.request, cp)); }
-    return res;
-  }).catch(() => caches.match('index.html'))));
-});
+/* Volare sin internet y avisos. */
+const CACHE='volare2-1.0.0',A=['./','index.html','volare.css','masc.css','iconos.js','mascota.js','vistas.js','sello.js','zip.js','prueba.js','app.js','prueba-mapa.json','volare.webmanifest','letra/rubik.woff2','iconos/volare-192.png','iconos/volare-512.png','iconos/volare-iphone-180.png','iconos/volare-aviso-192.png','iconos/volare-insignia-96.png',...['inicio','sinred','guia','pr-vuelo','pr-taxi','pr-hotel','pr-paseo','pr-barco','pr-fin'].map(x=>`voz/${x}.mp3`)];
+self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(A.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting())));
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.registration.getNotifications().then(n=>n.forEach(x=>x.close())).catch(()=>{})).then(()=>self.clients.claim())));
+self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==location.origin)return;
+ e.respondWith(caches.open(CACHE).then(async c=>{const r=await c.match(e.request.mode==='navigate'?'index.html':u.pathname.slice(new URL(self.registration.scope).pathname.length)||'./',{ignoreSearch:true});if(!r)return fetch(e.request);
+  const g=e.request.headers.get('range');if(!g)return r;const b=await r.arrayBuffer(),m=/bytes=(\d+)-(\d*)/.exec(g),i=+m[1],f=m[2]?Math.min(+m[2],b.byteLength-1):b.byteLength-1;return new Response(b.slice(i,f+1),{status:206,headers:{'Content-Type':r.headers.get('Content-Type')||'audio/mpeg','Content-Range':`bytes ${i}-${f}/${b.byteLength}`,'Content-Length':String(f-i+1),'Accept-Ranges':'bytes'}})}))});
+self.addEventListener('push',e=>{let d={};try{d=e.data.json()}catch{}e.waitUntil(self.registration.showNotification('¡Volare! '+(d.t||''),{body:d.b||'',icon:'iconos/volare-aviso-192.png',badge:'iconos/volare-insignia-96.png',tag:d.id||'volare',renotify:true,vibrate:[180,90,180,90,320],lang:'es',data:{plan:d.plan||''}}))});
+self.addEventListener('notificationclick',e=>{e.notification.close();const p=e.notification.data&&e.notification.data.plan;e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(L=>{const c=L[0];if(c){if(p)c.postMessage({plan:p});return c.focus()}return self.clients.openWindow('./'+(p?'?plan='+encodeURIComponent(p):''))}))});

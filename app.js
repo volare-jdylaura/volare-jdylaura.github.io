@@ -1,499 +1,243 @@
-/* Volare v0.1 · app de viajes que funciona sin internet. Hecha por Claude para Juan David y Laura. */
-(function () {
-'use strict';
-const VERSION_APP = '0.1.1';
-const $ = s => document.querySelector(s);
-const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const M = (e, o) => window.VolareMascota.masc(e, o);
-const LS = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }, del(k) { try { localStorage.removeItem(k); } catch (e) {} } };
-
-/* ---------- Hora (con hora simulada para pruebas: ?ahora=AAAA-MM-DDTHH:MM-05:00, ?ahora=real para quitarla) ---------- */
-const qs = new URLSearchParams(location.search);
-if (qs.get('ahora') === 'real') LS.del('volare_ahora'); else if (qs.get('ahora')) LS.set('volare_ahora', qs.get('ahora'));
-let desfase = 0;
-(function () { const a = LS.get('volare_ahora'); if (a && !isNaN(new Date(a))) desfase = new Date(a).getTime() - Date.now(); })();
-const ahora = () => Date.now() + desfase;
-const T = iso => new Date(iso).getTime();
-
-/* ---------- Base de datos dentro del celular ---------- */
-let dbp = null;
-function db() {
-  if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('volare', 1);
-    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('viajes', { keyPath: 'id' }); d.createObjectStore('docs'); d.createObjectStore('notas'); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-  });
-  return dbp;
-}
-const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-async function os(n, m) { return (await db()).transaction(n, m || 'readonly').objectStore(n); }
-const dget = async (n, k) => rq((await os(n)).get(k));
-const dput = async (n, v, k) => rq(k === undefined ? (await os(n, 'readwrite')).put(v) : (await os(n, 'readwrite')).put(v, k));
-const ddel = async (n, k) => rq((await os(n, 'readwrite')).delete(k));
-const dall = async n => rq((await os(n)).getAll());
-const dkeys = async n => rq((await os(n)).getAllKeys());
-
+/* Volare. Todo lo personal vive en el celular; este archivo no trae datos del viaje. */
+const VERSION='1.0.0',REPO='volare-jdylaura/volare-datos',API='https://api.github.com/repos/'+REPO;
+const $=(q,e=document)=>e.querySelector(q),esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const I=(n,s=22)=>`<svg class="i" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]||''}</svg>`;
+const B=(k,t,c='',ic='')=>`<button class="b ${c}" data-k="${k}">${ic?I(ic,20):''}<span>${t}</span></button>`;
+const seg=()=>Date.now()/1000,VB='-330 -150 1260 1130',M=(a,o)=>masc(ACC[a]?a:'inicio',{vb:VISTA[a]||VISTA.inicio,...o});
+/* ---------- Guardado en el celular ---------- */
+let DB;const abre=()=>new Promise((ok,no)=>{const r=indexedDB.open('volare2',1);r.onupgradeneeded=()=>{r.result.createObjectStore('kv');r.result.createObjectStore('arch')};r.onsuccess=()=>ok(DB=r.result);r.onerror=()=>no(r.error)});
+const tx=(s,m,f)=>new Promise((ok,no)=>{const t=DB.transaction(s,m),q=f(t.objectStore(s));t.oncomplete=()=>ok(q&&q.result);t.onerror=t.onabort=()=>no(t.error)});
+const kv=(k,v)=>v===undefined?tx('kv','readonly',s=>s.get(k)):tx('kv','readwrite',s=>s.put(v,k));
+const lee=r=>tx('arch','readonly',s=>s.get(r)),guarda=(r,sha,buf)=>tx('arch','readwrite',s=>s.put({sha,buf,t:Date.now()},r)),quita=r=>tx('arch','readwrite',s=>s.delete(r));
+const indice=()=>new Promise((ok,no)=>{const o={},t=DB.transaction('arch').objectStore('arch').openCursor();t.onsuccess=()=>{const c=t.result;if(!c)return ok(o);o[c.key]=c.value.sha;c.continue()};t.onerror=()=>no(t.error)});
+const leeJson=async r=>{const a=await lee(r);return a?JSON.parse(new TextDecoder().decode(a.buf)):null};
+const TIPO={webp:'image/webp',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',pdf:'application/pdf',mp3:'audio/mpeg',json:'application/json'};
+const URLS={};async function url(r){if(URLS[r])return URLS[r];const a=await lee(r);if(!a)return null;return URLS[r]=URL.createObjectURL(new Blob([a.buf],{type:TIPO[r.split('.').pop()]||''}))}
+const suelta=r=>{if(URLS[r]){URL.revokeObjectURL(URLS[r]);delete URLS[r]}};
 /* ---------- Estado ---------- */
-let V = null; let VIAJES = []; let NOTAS = {}; let urlsDoc = {};
-const filtro = { de: 'todos', momento: null };
-
-async function cargar() {
-  VIAJES = await dall('viajes');
-  const act = LS.get('volare_activo');
-  V = VIAJES.find(v => v.id === act && v._estado !== 'archivado') || VIAJES.find(v => v._estado !== 'archivado') || null;
-  NOTAS = {};
-  if (V) for (const k of await dkeys('notas')) if (String(k).startsWith(V.id + '|')) NOTAS[String(k).split('|')[1]] = await dget('notas', k);
-}
-
-/* ---------- Utilidades de fechas ---------- */
-const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-const hl = iso => iso ? iso.slice(11, 16) : '';
-function offIso(iso) { const m = /([+-])(\d\d):(\d\d)$/.exec(iso || ''); return m ? (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]) : 0; }
-function horaCel(iso) { return new Date(iso).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
-const difiere = iso => -new Date(iso).getTimezoneOffset() !== offIso(iso);
-function diaTxt(ymd) { const [y, m, d] = ymd.split('-').map(Number); const dt = new Date(Date.UTC(y, m - 1, d)); return `${DIAS[dt.getUTCDay()]} ${d} de ${MESES[m - 1]}`; }
-function hoyCel() { const d = new Date(ahora()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
-function diaCel(iso) { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
-function cuenta(ms) { ms = Math.max(0, ms); const min = Math.ceil(ms / 60000); if (min < 60) return `${min} min`; const h = Math.floor(min / 60), mm = min % 60; if (h < 24) return `${h} h${mm ? ` ${mm} min` : ''}`; const d = Math.floor(h / 24); return `${d} día${d > 1 ? 's' : ''}${h % 24 ? ` y ${h % 24} h` : ''}`; }
-const nombreZona = z => ({ 'America/Costa_Rica': 'Costa Rica', 'America/Panama': 'Panamá', 'America/Bogota': 'Colombia', 'Europe/Zurich': 'Suiza', 'Europe/Paris': 'Francia', 'Europe/Brussels': 'Bélgica', 'Europe/Amsterdam': 'Países Bajos', 'Europe/Rome': 'Italia', 'Europe/Madrid': 'España', 'Europe/Luxembourg': 'Luxemburgo' }[z] || z);
-
-/* ---------- Ayudas del viaje ---------- */
-const planes = () => (V && V.planes ? V.planes.slice().sort((a, b) => T(a.inicio) - T(b.inicio)) : []);
-const lugar = id => V.lugares.find(l => l.id === id);
-const docPorId = id => (V.documentos || []).find(d => d.id === id);
-const MOV = ['vuelo', 'tren', 'bus', 'traslado'];
-function lugarActual() {
-  const n = ahora(); let cur = V.lugares.find(l => l.papel === 'origen') || V.lugares[0];
-  for (const p of planes()) { if (T(p.inicio) <= n) { const fin = p.fin ? T(p.fin) : T(p.inicio); cur = lugar(p.hacia && fin <= n ? p.hacia : p.lugar) || cur; } }
-  return cur;
-}
-function situacion() {
-  const n = ahora(), ps = planes();
-  const enCurso = ps.find(p => p.fin && T(p.inicio) <= n && n < T(p.fin) && MOV.includes(p.tipo));
-  const prox = ps.find(p => T(p.inicio) > n);
-  const ult = ps[ps.length - 1];
-  return { n, enCurso, prox, antes: ps.length && n < T(ps[0].inicio), despues: ps.length && n > T(ult.fin || ult.inicio) + 3600000 };
-}
-function avisoActivo() {
-  const n = ahora(); let mejor = null;
-  for (const p of planes()) {
-    if (T(p.inicio) < n - 5 * 60000) continue;
-    for (const a of (p.avisos || [])) {
-      const t = T(p.inicio) - (a.min || 0) * 60000;
-      if (t <= n && n - t < 3 * 3600000 && (!mejor || t > mejor.t)) mejor = { p, a, t };
-    }
-  }
-  return mejor;
-}
-function mapaUrl(m) { return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m.destino)}&travelmode=${encodeURIComponent(m.modo || 'driving')}`; }
-function tags(p) { return (p.etiquetas || []).map(t => `<span class="tag ${/solo|falta|imprimir/.test(t) ? 'r' : (/cambio de hora/.test(t) ? 'a' : '')}">${esc(t)}</span>`).join(''); }
-function cambioTag(p) { const c = NOTAS[p.id]; return c ? `<span class="tag r">Cambió: ${esc(c.tipo)}</span>` : ''; }
-function horaPlan(p) { const z = lugar(p.lugar); return `${hl(p.inicio)}${difiere(p.inicio) ? `<small>${horaCel(p.inicio)} en su celular</small>` : ''}`; }
-function linea(p, extra) {
-  const n = ahora(); const fin = p.fin ? T(p.fin) : T(p.inicio) + 30 * 60000;
-  const cls = n > fin ? 'pasado' : (T(p.inicio) <= n ? 'ahora' : '');
-  return `<button class="lin ${cls}" data-ir="#/plan/${esc(p.id)}"><span class="h">${horaPlan(p)}</span><span>${esc(p.titulo)}${extra || ''}<br>${tags(p)}${cambioTag(p)}${p.faltante ? '<span class="tag r">falta</span>' : ''}</span></button>`;
-}
-
+let S={r:'hoy'},CFG={},V=null,CAM={},COLA=[],PRU=null,RED=navigator.onLine,SINC=null;
+const cfg=async o=>{Object.assign(CFG,o);await kv('cfg',CFG)},base=()=>'viajes/'+(V?V.id:'')+'/';
+const DELTA=p=>{const c=CAM[p.id];return c?(c.tipo==='retraso'||c.tipo==='hora')?(c.min||0)*60:0:0};
+const U=p=>p.u+DELTA(p),UF=p=>p.uf?p.uf+DELTA(p):0,muerto=p=>['cancelado','no'].includes((CAM[p.id]||{}).tipo);
+const plan=id=>V&&V.planes.find(p=>p.id===id),planes=()=>V?[...V.planes].sort((a,b)=>U(a)-U(b)):[],lugar=id=>V&&V.lugares.find(l=>l.id===id);
+/* ---------- Hora ---------- */
+const FM={},parte=(u,tz,o)=>{const k=tz+JSON.stringify(o);return(FM[k]||(FM[k]=new Intl.DateTimeFormat('es-CO',{timeZone:tz,...o}))).formatToParts(new Date(u*1000)).reduce((a,x)=>(a[x.type]=x.value,a),{})};
+const BOG='America/Bogota',NB='\u00a0',hm=(h,m)=>CFG.h24?`${h}:${String(m).padStart(2,'0')}`:`${h%12||12}:${String(m).padStart(2,'0')}${NB}${h<12?'a':'p'}.${NB}m.`;
+const fh=(u,tz)=>{const p=parte(u,tz,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});return hm(+p.hour%24,+p.minute)};
+const fd=(u,tz,c)=>{const p=parte(u,tz,c?{day:'numeric',month:'short'}:{weekday:'long',day:'numeric',month:'long'});return c?`${p.day} ${p.month.replace('.','')}`:`${p.weekday} ${p.day} de ${p.month}`},dia=(u,tz)=>{const p=parte(u,tz,{year:'numeric',month:'2-digit',day:'2-digit'});return`${p.year}-${p.month}-${p.day}`};
+const txt=t=>{t=String(t);if(CFG.h24)t=t.replace(/(\d{1,2})(?::(\d\d))?[ \u00a0](a|p)\.[ \u00a0]m\./g,(x,h,m,z)=>(+h%12+(z==='p'?12:0))+':'+(m||'00'));return t.replace(/(\d) (a|p)\. m\./g,`$1${NB}$2.${NB}m.`)};
+const falta=s=>{s=Math.round(s/60);if(s<1)return'ahora mismo';if(s<60)return`en ${s} ${s===1?'minuto':'minutos'}`;const h=Math.floor(s/60),m=s%60;if(h<24)return`en ${h} h${m?` ${m} min`:''}`;const d=Math.round(h/24);return d===1?'mañana':`en ${d} días`};
+const co=(u,tz)=>tz===BOG?'':fh(u,BOG);
+/* ---------- Dónde vamos ---------- */
+function momento(){const t=seg(),L=planes().filter(p=>!muerto(p)&&p.lugar!=='antes'||p.u>t-3600*3),ya=L.filter(p=>U(p)<=t),sig=L.filter(p=>U(p)>t),ult=ya.filter(p=>p.lugar!=='antes').at(-1);
+ const en=ult&&UF(ult)>t?ult:null,rec=ult&&!en&&t-U(ult)<5400&&(!sig[0]||U(sig[0])-t>1200)?ult:null;
+ let tz=BOG,hl='Hora Col.',don=null;if(ult){tz=ult.tzf||ult.tz;hl=ult.hlf||ult.hl;don=ult.tzf&&UF(ult)<=t&&sig[0]?sig[0].lugar:ult.lugar}
+ let donN=null;if(ult&&!en&&ult.uf&&ult.mapa&&sig[0]&&sig[0].mapa===ult.mapa){const q=mapaDe(ult);if(q.seguido)donN=q.m.pts[q.j+1][2]}
+ return{donN,t,en,rec,sig,ult,tz,hl,don:lugar(don)||V.lugares[0],antes:!ult}}
+/* ---------- Voz ---------- */
+const AU=new Audio();AU.preload='auto';let AUK=null;const callar=()=>{AU.pause();AUK=null;$('.pan')?.classList.remove('habla')};
+AU.addEventListener('ended',()=>{AUK=null;$('.pan')?.classList.remove('habla');lector()});AU.addEventListener('timeupdate',lector);AU.addEventListener('pause',lector);AU.addEventListener('play',lector);
+async function suena(k,src,mueve=1){if(!src)return false;try{if(AUK!==k||AU.src!==src){AU.src=src}AUK=k;await AU.play();if(mueve)$('.pan')?.classList.add('habla');return true}catch(e){AUK=null;return false}}
+const vozPlan=async p=>suena('p-'+p.id,p.audio||await url(base()+'audio/p-'+p.id+'.mp3')||'voz/inicio.mp3'),vozApp=k=>suena(k,`voz/${k}.mp3`);
+function lector(){const l=$('.lee');if(!l)return;const mio=l.dataset.a===AUK,on=mio&&!AU.paused;$('.pl',l).innerHTML=I(on?'pausa':'play',22);$('.pl',l).setAttribute('aria-label',on?'Pausar':'Escuchar');$('.br i',l).style.width=mio&&AU.duration?AU.currentTime/AU.duration*100+'%':'0';const f=mio&&AU.duration?AU.duration-AU.currentTime:0;$('span',l).textContent=mio?(on?'Leyendo. Faltan ':'En pausa. Faltan ')+Math.floor(f/60)+':'+String(Math.floor(f%60)).padStart(2,'0'):'Volare puede leerlo'}
+/* ---------- Piezas ---------- */
+const reloj=(tz,hl)=>{const t=seg();return`<div class="hrs"><span>${hl} <b>${fh(t,tz)}</b></span>${tz===BOG?'':`<span class="co">Hora Col. <b>${fh(t,BOG)}</b></span>`}</div>`};
+const cab=(t,s,at,h)=>`<header class="cab">${at?'<button class="at" data-k="atras" aria-label="Atrás">‹</button>':''}<div class="tt"><b>${t}</b>${s?`<small>${s}</small>`:''}</div>${h||''}</header>`;
+const TABS=[['hoy','Hoy'],['viaje','Viaje'],['docs','Documentos'],['moneda','Moneda'],['mas','Más']],tabs=o=>`<nav class="tabs">${TABS.map(t=>`<button data-k="tab:${t[0]}" class="${o===t[0]?'on':''}">${I(t[0],24)}<span>${t[1]}</span></button>`).join('')}</nav>`;
+const franja=(a,di='')=>`<div class="fr"><p>${txt(di)}</p><button data-k="nec" aria-label="Mascota Volare">${M(a)}</button></div>`;
+const fila=(p,f)=>{const c=CAM[p.id];return`<button class="fila ${c?'ro':''} ${(UF(p)||U(p)+1800)<seg()?'ya':''}" data-k="go:plan:${p.id}"><span class="h">${fh(U(p),p.tz)}${co(U(p),p.tz)?`<small>${co(U(p),p.tz)} Col.</small>`:''}</span><span class="q">${p.t}${f?`<small>${fd(U(p),p.tz)}</small>`:''}${c?`<small class="roj">${CT[c.tipo]}</small>`:p.falta?`<small class="fal2">Falta: ${p.falta}</small>`:''}</span>${I('sig',16)}</button>`};
+const CT={retraso:'Se retrasó',cancelado:'Se canceló',hora:'Cambió la hora',no:'No lo hicimos'};
+const docu=id=>{const d=V.docs[id];if(!d)return'';const ab=S.det===id;return`<div class="doc ${d.falta?'fal':''}"><button class="dp" data-k="${d.falta?'ven:falta:':'doc:'}${id}">${I(d.ic,24)}<span><b>${esc(d.n)}</b><small>${txt(d.c)}</small></span></button>${d.det&&d.det.length?`<button class="dm" data-k="det:${id}" aria-label="${ab?'Cerrar detalle':'Ver detalle'}">${I(ab?'ar':'ab',20)}</button>`:'<span></span>'}${ab?`<dl>${d.det.map(x=>`<dt>${x[0]}</dt><dd>${txt(x[1])}</dd>`).join('')}</dl>`:''}</div>`};
+const misDocs=L=>{const y=CFG.quien;return(L||[]).filter(k=>V.docs[k]&&(['todos',y].includes(V.docs[k].q)||!y))};
+const lectorHtml=a=>`<div class="lee" data-a="${a}"><div><button class="rd pl" data-k="lee:${a}">${I('play',22)}</button><span>Volare puede leerlo</span><button class="rd cl" data-k="salto:-15" aria-label="Atrás 15 segundos">−15</button><button class="rd cl" data-k="salto:15" aria-label="Adelante 15 segundos">+15</button></div><div class="br"><i></i></div></div>`;
+const botones=(p,k)=>{const d=misDocs(p.d).filter(x=>!V.docs[x].falta)[0],L=[];if(p.mapa)L.push(['go:mapa:'+p.id,'Ver el mapa','mapa']);if(d)L.unshift(['doc:'+d,/tren|avion/.test(V.docs[d].ic)?'Mostrar tiquete':'Ver documento','docs']);if(p.ll)L[d&&p.mapa?'push':'unshift'](['go:llegar:'+p.id,'Cómo llegar','ir']);if(p.g)L.push(['go:guia:'+p.g,'Guía','libro']);return L.slice(0,k||9).map((x,i)=>B(x[0],x[1],i?'s':'',x[2])).join('')};
+/* ---------- Mapa ---------- */
+function mapaDe(p){const m=V.mapas[p.mapa];if(!m)return null;const L=planes().filter(x=>x.mapa===p.mapa&&x.uf);return{m,j:m.tr.length>1?Math.max(0,L.indexOf(p)):0,seguido:m.tr.length>1&&L.length===m.tr.length}}
+function mapaSvg(p){const{m,j,seguido}=mapaDe(p),t=seg(),todo=m.tr.flat(),d=a=>'M'+a.map(x=>x.join(' ')).join('L'),un='<circle r="15" fill="#c9562a" opacity=".25"/><circle r="8.5" fill="#c9562a" stroke="#fff" stroke-width="3"/>',en=p.uf&&t>=U(p)&&t<=UF(p),fin=p.uf&&t>UF(p);
+ let pos='',hecho='';if(en||fin){const f=fin?1:(t-U(p))/(UF(p)-U(p)),l=seguido?m.tr[j]:todo,x=f*(l.length-1),i=Math.min(l.length-2,Math.floor(x)),r=x-i,q=[0,1].map(k=>l[i][k]+(l[i+1][k]-l[i][k])*r),ant=seguido?m.tr.slice(0,j).flat():[];pos=`<g transform="translate(${q[0].toFixed(1)} ${q[1].toFixed(1)})">${un}</g>`;hecho=`<path d="${d([...ant,...l.slice(0,i+1),q])}" fill="none" stroke="#1767b8" stroke-width="4" stroke-linecap="round"/>`}
+ else if(!p.uf)pos=`<g>${un}<animateMotion dur="9s" repeatCount="indefinite" path="${d(todo)}"/></g>`;else pos=`<g transform="translate(${m.tr[seguido?j:0][0].join(' ')})">${un}</g>`;
+ let g='';if(S.gps){const[k,x,y]=m.p,R=Math.PI/180,X=k*S.gps[1]*R+x,Y=y-k*Math.log(Math.tan(Math.PI/4+S.gps[0]*R/2));S.fuera=X<0||X>340||Y<0||Y>300;if(!S.fuera)g=`<circle class="gps" cx="${X}" cy="${Y}" r="9"/>`}
+ return`<svg class="mapa" viewBox="0 0 340 300" role="img" aria-label="Mapa del trayecto"><rect width="340" height="300" fill="#cfe4ef"/><path d="${m.r}" fill="#f1f2ee" stroke="#c9cec6" stroke-width=".8"/><path d="${m.f}" fill="#f7e8c6" stroke="#c9a860" stroke-width="1"/><path d="${d(todo)}" fill="none" stroke="#1767b8" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round"/>${hecho}${m.pts.map((z,i)=>{const der=z[0]<235;return`<circle cx="${z[0]}" cy="${z[1]}" r="5.5" fill="#fff" stroke="#132235" stroke-width="3"/><text x="${z[0]+(der?10:-10)}" y="${z[1]+(i===0?17:-7)}" text-anchor="${der?'start':'end'}" class="ciu">${z[2]}</text>`}).join('')}${pos}${g}</svg>`}
+/* ---------- Pantallas ---------- */
+const MON={COP:'Pesos colombianos',USD:'Dólares',EUR:'Euros',CHF:'Francos suizos',GBP:'Libras',MXN:'Pesos mexicanos',CRC:'Colones',DOP:'Pesos dominicanos',PEN:'Soles',BRL:'Reales',ARS:'Pesos argentinos',CLP:'Pesos chilenos',JPY:'Yenes',CAD:'Dólares canadienses'};
+const sinViaje=o=>cab('Volare')+`<main class="cen"><div class="avm">${M('empacar')}</div><h4>No hay un viaje abierto</h4><p>Ábrelo en «Mis viajes».</p>${B('go:viajes','Mis viajes','','viaje')}</main>`+tabs(o);
+const P={
+hoy:()=>{if(!V)return sinViaje('hoy');const m=momento(),n=m.sig[0],p=m.en||n||m.rec||m.ult,lejos=m.antes&&(!n||U(n)-m.t>86400*1.5);if(!p)return sinViaje('hoy');
+ const noche=+parte(m.t,m.tz,{hour:'2-digit',hourCycle:'h23'}).hour,w=m.en||(n&&U(n)-m.t<5400?n:m.rec||n||p),duerme=!m.en&&(noche>=22||noche<5)&&!(n&&U(n)-m.t<7200),cuenta=m.antes&&n&&U(n)-m.t>7200,q=!RED&&!m.en?'sinred':m.en?m.en.ac:CAM[p.id]?'cambio':duerme?'dormir':cuenta?'espera':n?w.ac:'recuerdo';
+ const dias=Math.round((Date.parse(V.ini+'T12:00Z')-Date.parse(dia(m.t,BOG)+'T12:00Z'))/864e5),di=S.intro?'¡Volare!':!RED&&!m.en?'Sin internet. Tranquilos: tengo todo guardado.':duerme?'Durmiendo. Vuelvo cuando salga el sol.':cuenta&&dias>0?`Faltan ${dias} ${dias===1?'día':'días'}.`+(dias>1?' Ya hice maleta. Ya la deshice.':' Hoy no duermo.'):w.di;S.pl=w.id;const rumbo=m.en&&m.en.uf&&mapaDe(m.en),des_=rumbo&&(rumbo.seguido?rumbo.m.pts[rumbo.j+1]:rumbo.m.pts.at(-1))[2];
+ const E=m.en,tit=E?(E.uf&&E.tzf?'Llegada':E.t):p.t,cuan=E?UF(E):U(p),z=E?E.tzf||E.tz:p.tz,ti=E?(des_?`Faltan ${falta(cuan-m.t).replace('en ','')}`:`Termina ${falta(cuan-m.t)}`):n?falta(cuan-m.t):'El último plan del viaje',des=m.sig.slice(E?0:1,E?4:4);
+ return cab(des_?'Rumbo a '+des_:m.antes&&V.id!=='prueba'?'Bogotá':m.donN||m.don.n,fd(m.t,m.tz),'',reloj(m.tz,m.hl))+`<main class="mh"><section class="her"><p class="dice">${txt(di)}</p><button class="hm" data-k="nec" aria-label="Mascota Volare">${M(S.intro?'inicio':q)}</button></section><section class="sig"><small class="${CAM[p.id]?'ro':''}">${CAM[p.id]?CT[CAM[p.id].tipo]+' · ':''}${ti[0].toUpperCase()+ti.slice(1)}</small><button class="st" data-k="go:plan:${p.id}"><b>${des_?'Llegada a '+des_:E?E.t:tit}</b>${I('sig',24)}</button><p>${fh(cuan,z)}${co(cuan,z)?` <small>${co(cuan,z)} en Colombia</small>`:''}${dia(cuan,z)!==dia(m.t,m.tz)?`<small> · ${fd(cuan,z)}</small>`:''}</p><div class="bs">${botones(p,3)}</div>${p.falta&&!E?`<p class="ojo">${I('sos',22)}<span>Falta: ${p.falta}.</span></p>`:''}</section>${des.length?`<h5>Después</h5>${des.map(x=>fila(x,dia(U(x),x.tz)!==dia(m.t,m.tz))).join('')}`:''}</main>`+tabs('hoy')},
+viaje:()=>{if(!V)return sinViaje('viaje');const m=momento();return cab(V.n,V.sub)+`<main><div class="par">${V.lugares.map(x=>{const aq=!m.antes&&m.don.id===x.id||m.antes&&x.id==='antes';return`<button data-k="go:lugar:${x.id}" class="${aq?'aq':''}"><b>${x.n}</b><small>${x.f}${aq&&x.id!=='antes'?' · Están aquí':''}</small>${I('sig',16)}</button>`}).join('')}</div><h5>Día por día</h5><div class="bs">${B('go:dias','Ver todo el itinerario','s an','viaje')}</div></main>`+franja('caminar','Toca un lugar: ahí están sus planes, la guía y los documentos.')+tabs('viaje')},
+dias:()=>{const D={};planes().forEach(p=>(D[dia(U(p),p.tz)]??=[]).push(p));const hoy=dia(seg(),momento().tz);return cab('Todo el itinerario',V.sub,1)+`<main>${Object.entries(D).map(([d,L])=>`<h5 ${d===hoy?'id="hoyd" class="roj"':''}>${fd(U(L[0]),L[0].tz)[0].toUpperCase()+fd(U(L[0]),L[0].tz).slice(1)}${d===hoy?' · Hoy':''}</h5>${L.map(p=>fila(p)).join('')}`).join('')}</main>`+tabs('viaje')},
+lugar:()=>{const x=lugar(S.id),L=planes().filter(p=>p.lugar===x.id),D=misDocs(x.docs);return cab(x.n,x.f,1)+`<main><h5>Planes</h5>${L.map(p=>fila(p,1)).join('')}${x.guias.length?`<h5>Guía de cada sitio</h5>${x.guias.map(g=>`<button class="ml" data-k="go:guia:${g}">${I('libro',24)}<span><b>${V.guias[g].n}</b></span>${I('sig',16)}</button>`).join('')}`:''}${x.pais&&V.reglas[x.pais]?`<div class="bs">${B('ven:reglas:'+x.pais,'Lo que hay que saber en '+V.reglas[x.pais][0],'s','sos')}</div>`:''}${x.duer?`<h5>Dónde duermen</h5><div class="due"><b>${x.duer.n}</b><p>${txt(x.duer.p)}</p><div class="bs">${B('go:llegar:'+x.duer.plan,'Cómo llegar','s ch','ir')}${B('ven:dir:'+x.id,'Mostrar dirección','s ch','casa')}</div></div>`:''}${D.length?`<h5>Documentos</h5>${D.map(docu).join('')}`:''}</main>`+franja(L[0]?L[0].ac:'ciudad',L[0]?L[0].di:'')+tabs('viaje')},
+plan:()=>{const p=plan(S.id);if(!p)return P.hoy();const c=CAM[p.id],D=misDocs(p.d),u=U(p);return cab(p.t,fd(u,p.tz),1)+`<main><div class="pg"><div><b class="hg">${fh(u,p.tz)}</b><span>${p.hl}</span>${co(u,p.tz)?`<span class="co2"><b>${co(u,p.tz)}</b> Hora Col.</span>`:''}${p.uf?`<span class="co2">Hasta: <b>${fh(UF(p),p.tzf||p.tz)}</b> ${p.hlf||''}</span>`:''}</div><button class="pm" data-k="hablaplan" aria-label="Mascota Volare">${M(c?'cambio':p.ac)}</button></div>${c?`<p class="roj"><b>${CT[c.tipo]}${c.min?`: antes era ${fh(p.u,p.tz)}`:'.'}</b> ${esc(c.nota||'')} <small>Lo anotó ${esc(c.quien||'alguien')}.</small></p>`:''}<p class="pp">${txt(p.p)}</p>${p.falta?`<p class="ojo">${I('sos',22)}<span>Falta: ${p.falta}.</span></p>`:''}${(p.o||[]).map(o=>`<p class="ojo">${I('sos',22)}<span>${txt(o)}</span></p>`).join('')}<div class="bs">${botones(p)}${B('ven:cambio:'+p.id,'Algo cambió','s','lapiz')}</div>${D.length?`<h5>Documentos de este plan</h5>${D.map(docu).join('')}`:''}</main>`+tabs('hoy')},
+guia:()=>{const g=V.guias[S.id];return cab(g.n,g.s,1)+`<main class="gui">${lectorHtml('r-'+S.id)}<p>${txt(g.r)}</p><dl>${g.t.map(x=>`<dt>${x[0]}</dt><dd>${txt(x[1])}</dd>`).join('')}</dl>${B('go:guiam:'+S.id,'Quiero saber más','an','libro')}<div class="bs">${B('gllegar:'+S.id,'Cómo llegar','s','ir')}</div><p class="pq">Revisado el ${V.revisado}.</p></main>`+franja('museo','Toca «Quiero saber más»: están la historia, los consejos y lo prohibido.')+tabs('viaje')},
+guiam:()=>{const g=V.guias[S.id],ab=S.sec??0;return cab(g.n,'Guía completa',1)+`<main class="gui">${lectorHtml('c-'+S.id)}${g.m.map((x,i)=>`<section class="acd"><button data-k="sec:${i}"><b>${x[0]}</b>${I(+ab===i?'ar':'ab',20)}</button>${+ab===i?`<ul class="gu">${x[1].map(l=>`<li class="${l[0]?'no':''}">${txt(l[1])}</li>`).join('')}</ul>`:''}</section>`).join('')}</main>`+tabs('viaje')},
+llegar:()=>{const g=S.gu&&V.guias[S.gu],p=S.id?plan(S.id):null,l=S.gu&&g.geo?{n:g.n,lat:g.geo[0],lon:g.geo[1],q:g.geo[2]}:p.ll,Mo=[['pub','Transporte'],['pie','A pie'],['car','Taxi o carro']].filter(x=>l[x[0]]),m=Mo.some(x=>x[0]===S.modo)?S.modo:(Mo[0]||['pub'])[0],X=l[m]||[],gm=`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(l.q)}&travelmode=${{pub:'transit',pie:'walking',car:'driving'}[m]}`,om=`om://map?v=1&ll=${l.lat},${l.lon}&n=${encodeURIComponent(l.n)}`;
+ return cab('Cómo llegar','A '+l.n,1)+`<main>${Mo.length>1?`<div class="seg">${Mo.map(x=>`<button data-k="set:modo:${x[0]}" class="${m===x[0]?'on':''}">${x[1]}</button>`).join('')}</div>`:''}${X.length?`<ol class="pas">${X.map(x=>`<li>${I(x[0]==='tranvia'?'tranvia':x[0],26)}<span><b>${txt(x[1])}</b>${x[2]?`<small>${txt(x[2])}</small>`:''}</span></li>`).join('')}</ol>`:'<p>La ruta desde donde estén se abre en el mapa.</p>'}<h5>Abrir en el mapa</h5><div class="bs"><a class="b" href="${gm}" target="_blank" rel="noopener">${I('ir',20)}<span>Google Maps</span></a><a class="b s" href="${om}">${I('pie',20)}<span>Sin internet</span></a>${B('ven:lugarg','Mostrar al taxista','s','taxi')}</div><p class="pq">«Sin internet» abre Organic Maps, que guía a pie con los mapas descargados. Google Maps necesita internet para las rutas a pie y en transporte.</p></main>`+tabs('hoy')},
+mapa:()=>{const p=plan(S.id),{m}=mapaDe(p),a=m.pts[0],z=m.pts.at(-1),L=planes().filter(x=>x.mapa===p.mapa),pr=L[0],ul=L.at(-1);return cab('El trayecto',m.pts.map(x=>x[2]).join(' - '),1)+`<main>${mapaSvg(p)}<div class="tray"><span><b>${fh(U(pr),pr.tz)}</b>${a[2]}</span><i></i><span>${ul.uf?`<b>${fh(UF(ul),ul.tzf||ul.tz)}</b>`:''}${z[2]}</span></div>${S.gps&&S.fuera?'<p class="ojo">Están fuera de este mapa. Usen «Cómo llegar».</p>':S.gps?'<p class="pq">El punto azul es donde están, según el GPS.</p>':''}<p class="pq">${p.uf?'El punto naranja avanza según el horario, aunque no haya internet.':'Trayecto aproximado.'}</p><div class="bs">${B('gps','¿Dónde vamos? Usar el GPS','s','ir')}</div></main>`+tabs('hoy')},
+docs:()=>{if(!V)return sinViaje('docs');const m=momento(),fin=V.lugares.length&&seg()>Date.parse(V.fin)/1000-43200,mo=S.mo||(m.antes?'antes':fin?'regreso':'durante'),q=S.q||CFG.quien||'Todos',L=Object.keys(V.docs).filter(k=>{const d=V.docs[k];return(d.mo===mo||d.mo2===mo)&&(q==='Todos'||d.q===q||d.q==='todos')});return cab('Documentos','Abren sin internet')+`<main><div class="seg">${[['antes','Antes'],['durante','En el viaje'],['regreso','Regreso']].map(x=>`<button data-k="set:mo:${x[0]}" class="${mo===x[0]?'on':''}">${x[1]}</button>`).join('')}</div><div class="chs">${['Todos',...V.personas.map(x=>x[0])].map(x=>`<button data-k="set:q:${x}" class="${q===x?'on':''}">${x}</button>`).join('')}</div>${L.map(docu).join('')||'<p>No hay documentos aquí.</p>'}</main>`+franja('documentos','Toca uno para abrirlo. Lo que está en rojo falta.')+tabs('docs')},
+moneda:()=>{if(!V)return sinViaje('moneda');const m=momento(),lm=(m.antes&&V.id!=='prueba'?V.lugares.find(x=>x.duer)||m.don:m.don),or=[...new Set([...lm.mon,'USD','EUR'])].filter(c=>c!=='COP'),c=or.includes(S.cur)||MON[S.cur]?S.cur:or[0],T={...V.tasas,...(CFG.tasas||{})},mia=(CFG.mia||{})[c],t=mia||T[c]||0,v=S.monto??'';return cab('Moneda',(m.antes?'Primera parada: ':'Están en ')+lm.n)+`<main><div class="chs mo">${or.map(x=>`<button data-k="set:cur:${x}" class="${c===x?'on':''}">${MON[x]||x}${lm.mon.includes(x)?'<small>de aquí</small>':''}</button>`).join('')}</div><label class="mon">¿Cuánto cuesta?<input class="num" inputmode="decimal" value="${v}" placeholder="0" data-monto="${t}" aria-label="Monto en ${MON[c]}"><span>${MON[c]}</span></label><p class="res"><small>Son, más o menos,</small><b>${pesos(v,t)}</b> pesos colombianos</p><p class="pq">1 ${c} = ${Math.round(t).toLocaleString('es-CO')} pesos. ${mia?'La tasa que ustedes pagaron.':CFG.tasasT?'Tasa del '+fd(CFG.tasasT,BOG)+'.':'Tasa aproximada: se actualiza con internet.'}</p>${B('ven:tasa:'+c,mia?'Cambiar o quitar mi tasa':'Usar la tasa que pagamos','s ch','lapiz')}</main>`+franja('dinero','El banco cobra un poco más que esta tasa.')+tabs('moneda')},
+mas:()=>cab('Más')+`<main>${[['go:emer','Emergencias y médico','112, asistencia médica y dirección','salud'],['go:prueba','Probar Volare','Una guía de menos de una hora','prueba'],['go:viajes','Mis viajes','Abrir, agregar o archivar','viaje'],['go:avisos','Avisos','Que lleguen a tiempo','camp'],['sinc','Buscar novedades',CFG.sinc?'Última vez: '+fd(CFG.sinc,BOG)+', '+fh(CFG.sinc,BOG):'Trae documentos nuevos','baja'],['go:ajustes','Ajustes','Hora, voz y quién eres','reloj'],['go:revisar','Revisar Volare','¿Está todo guardado?','ok'],['ven:claude','Pedirle un cambio a Claude','Se abre la app de Claude','lapiz']].map(x=>`<button class="ml" data-k="${x[0]}">${I(x[3],24)}<span><b>${x[1]}</b><small>${x[2]}</small></span>${I('sig',16)}</button>`).join('')}<p class="pq" style="margin-top:14px">Volare ${VERSION}</p></main>`+tabs('mas'),
+viajes:()=>{const L=S.viajes||[];return cab('Mis viajes','',1)+`<main>${L.map(x=>`<div class="vj"><b>${x.n}</b><small>${x.sub}${x.e==='abierto'?' · Abierto':x.e==='archivado'?' · Archivado':''}</small><div class="fm">${x.e==='archivado'?B('go:hist:'+x.id,'Ver itinerario','xs s')+B('traer:'+x.id,'Volver a cargar','xs s'):B('abrir:'+x.id,'Abrir','xs')+B('ven:archivar:'+x.id,'Archivar','xs s')}${B('ven:eliminar:'+x.id,'Eliminar','xs t')}</div></div>`).join('')||'<p>Todavía no hay viajes en este celular.</p>'}${B('ven:agregar','Agregar un viaje','s an','viaje')}</main>`+franja('empacar','Los viajes nuevos que prepara Claude llegan solos.')+tabs('mas')},
+hist:()=>{const v=S.h;if(!v)return cab('Itinerario','',1)+'<main></main>';const D={};v.planes.forEach(p=>(D[dia(p.u,p.tz)]??=[]).push(p));return cab(v.n,v.sub,1)+`<main><div class="seg"><button data-k="set:comp:0" class="${+S.comp?'':'on'}">Resumen</button><button data-k="set:comp:1" class="${+S.comp?'on':''}">Completo</button></div>${Object.values(D).map(L=>`<div class="dia"><b>${fd(L[0].u,L[0].tz,1)}</b><div><strong>${[...new Set(L.map(p=>(v.lugares.find(l=>l.id===p.lugar)||{}).n))].join(', ')}</strong><ul>${L.map(p=>`<li><b style="color:inherit">${fh(p.u,p.tz)}</b> ${p.t}${+S.comp?`<small>${txt(p.p)}</small>`:''}</li>`).join('')}</ul></div></div>`).join('')}</main>`+tabs('mas')},
+ajustes:()=>cab('Ajustes','',1)+`<main><h5>¿Quién usa este celular?</h5><div class="chs">${(V?V.personas:[]).map(x=>`<button data-k="cfg:quien:${x[0]}" class="${CFG.quien===x[0]?'on':''}">${x[0]}</button>`).join('')}</div><h5>¿Cómo quieres ver la hora?</h5><div class="seg"><button data-k="cfg:h24:0" class="${CFG.h24?'':'on'}">3 p. m.</button><button data-k="cfg:h24:1" class="${CFG.h24?'on':''}">15 horas</button></div><h5>¿Cuándo habla Volare?</h5><div class="seg"><button data-k="cfg:mudo:0" class="${CFG.mudo?'':'on'}">En lo importante</button><button data-k="cfg:mudo:1" class="${CFG.mudo?'on':''}">Solo si la toco</button></div>${B('voz:inicio','Oír la voz','s ch','son')}<h5>Llave de Volare</h5><p class="pq">${CFG.llave?'Guardada en este celular. Sirve para traer los documentos nuevos.':'Falta. Sin ella no llegan documentos nuevos ni avisos.'}</p><div class="bs">${B('ven:llave',CFG.llave?'Cambiar la llave':'Poner la llave','s ch','id')}</div></main>`+tabs('mas'),
+avisos:()=>{const p=CFG.avId&&Notification.permission==='granted'?5:+S.paso||1;return cab('Avisos',p<5?`Paso ${p} de 2`:'Activados en este celular',1)+`<main class="cen">${p<5?`<div class="bar"><i style="width:${p*50}%"></i></div>`:''}<div class="avm">${M(['','inicio','espera','madrugar','perdido','concierto'][p])}</div>${p===1?`<h4>Que te avise a tiempo</h4><p>Cuando toques el botón, el celular pregunta si permites notificaciones. Toca <b>Permitir</b>.</p>${B('avon','Activar los avisos','an','camp')}`:p===2?`<h4>Un momento</h4><p>${esc(S.avm||'Preparando los avisos…')}</p>${S.avm?B('avon','Intentar otra vez','an'):''}`:`<h4>Avisos listos</h4><p>Llegan con el ícono de Volare aunque la app esté cerrada. Necesitan internet en el celular.</p>${B('avprueba','Mandarme uno de prueba','an','camp')}${S.avm?`<p>${esc(S.avm)}</p>`:''}<p class="pq">Llega entre uno y dos minutos después. Para levantarse, usen siempre la alarma del reloj.</p>`}</main>`+tabs('mas')},
+emer:()=>{const e=(V&&V.emergencia)||{n:'112',p:''},s=V&&V.seguro,d=dormir();return cab('Emergencias','',1)+`<main><a class="tel112" href="tel:${e.n}">${e.n}</a><p class="cen">${e.p}</p>${d?`<h5>Dónde duermen</h5><p class="dir">${esc(d.dir)}</p><div class="bs">${B('ven:dir:'+d.l,'Mostrar en grande','s ch','casa')}<a class="b s ch" href="tel:${d.tel.replace(/ /g,'')}">${I('tel',18)}<span>Llamar</span></a></div>`:''}${s?`<h5>Pedir médico: ${s.n}</h5><p>Cubre a ${s.de}.</p>${s.tel.map(t=>`<a class="b an" href="tel:${t[1]}">${I('tel',20)}<span>Llamar al ${t[0]}</span></a><p class="pq" style="margin-top:7px">${t[2]}</p>`).join('')}<ol class="nu">${s.pasos.map(x=>`<li><b>${x[0]}.</b> ${txt(x[1])}</li>`).join('')}</ol><p class="ojo">${I('sos',22)}<span>${txt(s.grave)}</span></p>${s.contrato?`<p>Número de contrato: <b>${s.contrato}</b></p>`:''}<div class="bs">${B('doc:'+s.doc,'Ver el certificado','s','docs')}</div><h5>Lo que no cubre</h5><ul>${s.ojo.map(x=>`<li>${txt(x)}</li>`).join('')}</ul>`:''}<h5>Para mostrar</h5><div class="nec">${FR.map((f,i)=>`<button data-k="ven:frase:${i}">${I('salud',22)}<span>${f[0]}</span></button>`).join('')}</div><h5>Si pierden el pasaporte</h5><p>Pongan la denuncia en la policía y busquen el consulado de Colombia del país donde estén. El directorio está en la página de la Cancillería.</p><a class="b s ch" href="https://www.cancilleria.gov.co/" target="_blank" rel="noopener">${I('id',18)}<span>Abrir la Cancillería</span></a></main>`+tabs('mas')},
+revisar:()=>{const R=S.rev||[];return cab('Revisar Volare','',1)+`<main><ul class="rev">${R.map(x=>`<li class="${x[1]===1?'':x[1]===0?'mal':'esp'}">${x[0]}${x[2]?`<small>${x[2]}</small>`:''}</li>`).join('')}</ul>${S.revf?`<div class="bs">${B('rev','Revisar otra vez','s','ok')}${B('sinc','Buscar novedades','s','baja')}</div>`:''}</main>`+franja(S.revf&&R.every(x=>x[1])?'concierto':'perdido',S.revf?(R.every(x=>x[1])?'Todo en orden.':'Hay algo por arreglar. Está marcado con «!».'):'Revisando…')+tabs('mas')},
+...PRUEBA.pantallas};
+const FR=[['Necesito un médico',{de:'Ich brauche einen Arzt.',fr:"J'ai besoin d'un médecin.",nl:'Ik heb een dokter nodig.',it:'Ho bisogno di un medico.',en:'I need a doctor.'}],['Me robaron',{de:'Ich wurde bestohlen.',fr:"On m'a volé.",nl:'Ik ben bestolen.',it:'Mi hanno derubato.',en:'I was robbed.'}],['Llamen a la policía, por favor',{de:'Bitte rufen Sie die Polizei.',fr:"Appelez la police, s'il vous plaît.",nl:'Bel de politie, alstublieft.',it:'Chiami la polizia, per favore.',en:'Please call the police.'}],['Estamos perdidos',{de:'Wir haben uns verlaufen.',fr:'Nous sommes perdus.',nl:'Wij zijn verdwaald.',it:'Ci siamo persi.',en:'We are lost.'}]],LG={de:'Alemán, para Zúrich',fr:'Francés, para Francia, Luxemburgo y Bruselas',nl:'Neerlandés, para Brujas y Ámsterdam',it:'Italiano',en:'Inglés'};
+const pesos=(v,t)=>Math.round((parseFloat(String(v).replace(/\./g,'').replace(',','.'))||0)*t).toLocaleString('es-CO');
+const dormir=()=>{if(!V)return;const m=momento(),h=dia(m.t-6*3600,m.tz),l=V.lugares.find(x=>x.duer&&h>=x.duer.desde&&h<x.duer.hasta);return l&&{...l.duer,l:l.id}};
+/* ---------- Ventanillas ---------- */
+const VEN={
+nec:()=>{const m=V&&momento(),n=m&&(m.en||m.sig[0]),dz=m&&misDocs((n||{}).d).filter(k=>!V.docs[k].falta)[0],d=dormir(),L=[];if(n)L.push(['go:plan:'+n.id,'¿Qué sigue?','hoy']);if(n&&n.ll)L.push(['go:llegar:'+n.id,'¿Cómo llego?','ir']);if(dz)L.push(['doc:'+dz,'Muéstrame mi tiquete','docs']);if(d)L.push(['ven:dir:'+d.l,'¿Dónde dormimos?','cama']);L.push(['tab:moneda','¿Cuánto es en pesos?','moneda']);if(n)L.push(['ven:cambio:'+n.id,'Algo cambió','lapiz']);L.push(['go:emer','Tengo una emergencia','sos']);return['¿Qué necesitas?',`<div class="nec">${L.map(x=>`<button data-k="${x[0]}">${I(x[2],23)}<span>${x[1]}</span></button>`).join('')}</div>`]},
+falta:id=>{const d=V.docs[id];return[d.n,`<p>Este documento todavía no está.</p><p>${txt(d.c)}.</p><p>Cuando lo tengan, pásenselo a Claude. Aparece aquí solo, sin actualizar la app.</p>${B('claude:Te adjunto un documento para Volare: '+d.n+'. Ponlo en el itinerario.','Pasárselo a Claude','an','lapiz')}`]},
+cambio:id=>{const p=plan(id),c=S.cb||{};return['¿Qué pasó?',`<p>${p.t}, ${fh(U(p),p.tz)}</p><div class="nec">${Object.entries(CT).map(([k,t])=>`<button data-k="cb:${k}" class="${c.tipo===k?'on':''}"><span>${t}</span>${c.tipo===k?I('ok',20):''}</button>`).join('')}</div>${c.tipo==='retraso'?`<h5>¿Cuánto?</h5><div class="chs">${[10,20,30,60,120].map(x=>`<button data-k="cbm:${x}" class="${+c.min===x?'on':''}">${x<60?x+' min':x/60+' h'}</button>`).join('')}</div>`:''}${c.tipo==='hora'?`<h5>Hora nueva</h5><input class="num ch" type="time" id="hn" value="${c.hn||''}">`:''}${B('cbok:'+id,'Guardar','an')}${CAM[id]?B('cbno:'+id,'Quitar el cambio','s an'):''}`]},
+listo:()=>['Quedó anotado',`<div class="mm">${M('cambio')}</div><p>${RED&&CFG.llave&&V.id!=='prueba'?'Los demás celulares lo ven al abrir Volare, y los avisos se corren solos.':V.id==='prueba'?'Es de prueba: solo se ve en este celular.':'Se guarda para mandarlo cuando haya internet.'}</p>${B('x','Listo','an')}`],
+reglas:k=>['Lo que hay que saber en '+V.reglas[k][0],`<ul class="no">${V.reglas[k][1].map(x=>`<li>${txt(x)}</li>`).join('')}</ul><p class="pq">Revisado el ${V.revisado}.</p>`],
+dir:l=>{const d=lugar(l).duer;return[d.n,`<p class="dir">${esc(d.dir)}</p><p>Teléfono: <b>${d.tel}</b></p><div class="bs"><a class="b s ch" href="tel:${d.tel.replace(/ /g,'')}">${I('tel',18)}<span>Llamar</span></a>${B('go:llegar:'+d.plan,'Cómo llegar','ch','ir')}</div>`]},
+lugarg:()=>{const l=S.gu&&V.guias[S.gu].geo?{n:V.guias[S.gu].n,q:V.guias[S.gu].geo[2]}:plan(S.id).ll;return['Para mostrar',`<p class="dir" style="font-size:33px">${esc(l.q)}</p><p>${l.n}</p>`]},
+frase:i=>{const f=FR[i],o={sui:['de'],fra:['fr'],lux:['fr'],bel:['fr','nl'],hol:['nl'],ita:['it']},p=V&&momento().don.pais,L=[...(o[p]||[]),'en','de','fr','nl','it'].filter((x,j,a)=>a.indexOf(x)===j);return[f[0],L.map((k,j)=>`<p class="${j<2?'dir':''}" style="margin-bottom:2px">${f[1][k]}</p><p class="pq">${LG[k]}</p>`).join('')]},
+tasa:c=>['La tasa que pagaron',`<p>¿Cuántos pesos les costó 1 ${c}?</p><input class="num ch" id="mt" inputmode="decimal" placeholder="4000" value="${(CFG.mia||{})[c]||''}">${B('mia:'+c,'Guardar','an')}${(CFG.mia||{})[c]?B('miano:'+c,'Usar la tasa normal','s an'):''}`],
+archivar:id=>['¿Archivar este viaje?',`<p>Se borran los documentos y las voces de este celular. El itinerario completo se queda.</p><div class="bs">${B('x','Cancelar','g')}${B('archivar:'+id,'Sí, archivar')}</div>`],
+eliminar:id=>['¿Eliminar este viaje?',`<p>Se borra todo el viaje de este celular. Los originales siguen guardados donde Claude los tiene, y se puede volver a traer.</p><div class="bs">${B('x','Cancelar','g')}${B('eliminar:'+id,'Sí, eliminar','r')}</div>`],
+agregar:()=>['Agregar un viaje',`<p>Con internet, los viajes que prepara Claude llegan solos.</p>${B('sinc','Buscar novedades','an','baja')}<p style="margin-top:14px">Si no, escoge el archivo del viaje que Claude te dejó.</p><label class="b s an">${I('docs',20)}<span>Escoger el archivo</span><input type="file" id="arch" accept=".zip,application/zip" hidden></label>`],
+llave:()=>['La llave de Volare',`<p>Es un texto largo que empieza por <b>github_pat_</b>. Se pega una sola vez en cada celular.</p><input class="tx" id="ll" type="password" autocomplete="off" placeholder="Pega aquí la llave">${S.err?`<p class="roj">${esc(S.err)}</p>`:''}${B('llave','Guardar la llave','an')}<p class="pq" style="margin-top:9px">No la escribas en ningún chat. Solo abre el lugar privado del viaje.</p>`],
+claude:()=>['Pedirle un cambio a Claude',`<p>Escríbelo como si hablaras con alguien. Volare lo lleva a la app de Claude.</p><textarea id="cl" rows="4" placeholder="Compramos el tren a Verona de las 8:32 a. m."></textarea>${B('clenvia','Abrir Claude','an')}`],
+sinc:()=>[S.sm&&S.sm[0]||'Buscando novedades',`<div class="mm">${M(S.sm?S.sm[2]:'espera')}</div><p>${esc(S.sm?S.sm[1]:'Un momento…')}</p>${S.sm&&S.sm[3]?B(S.sm[3][0],S.sm[3][1],'an'):''}`],
+...PRUEBA.ventanas};
 /* ---------- Pintar ---------- */
-const pant = () => $('#pant');
-function cab(titulo, sub, atras, estado) {
-  $('#titulo').textContent = titulo; $('#subtitulo').textContent = sub || '';
-  $('#atras').hidden = !atras; $('#atras').dataset.ir = atras || '';
-  $('#cabMasc').innerHTML = M(estado || (navigator.onLine ? 'natural' : 'sinred'));
-}
-function marcarTab(t) { document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === t)); }
-const exp = t => `<p class="exp"><i>i</i><span>${t}</span></p>`;
-
-function sinViaje() {
-  cab('Volare', 'Todavía no hay viajes');
-  pant().innerHTML = `<div class="vacio"><div class="m">${M('natural')}</div><h2>¡Listos para viajar!</h2>
-  <p>Todavía no hay viajes en este celular. Toquen el botón y escojan el archivo del viaje que Claude les dejó en Google Drive (termina en <b>.zip</b>).</p></div>
-  <button class="btn" data-accion="agregar">+ Agregar viaje</button>${hayHistoricos() ? '<p style="margin-top:14px"><button class="btn g" data-ir="#/historicos">Ver viajes archivados</button></p>' : ''}`;
-}
-const hayHistoricos = () => VIAJES.some(v => v._estado === 'archivado');
-
-function vHoy() {
-  marcarTab('hoy');
-  if (!V) return sinViaje();
-  const s = situacion(), l = lugarActual(), av = avisoActivo();
-  cab(V.nombre, `Hoy, ${diaTxt(hoyCel())}. ${s.enCurso ? 'En camino a ' + ((lugar(s.enCurso.hacia || s.enCurso.lugar) || {}).nombre || '') : 'Están en ' + l.nombre}`);
-  let h = '';
-  if (!navigator.onLine) h += `<div class="tarj calma"><div class="m">${M('sinred')}</div><div><b>Sin internet.</b><br>Tranquilos: el itinerario, los documentos y la moneda funcionan igual.</div></div>`;
-  if (s.enCurso) {
-    const p = s.enCurso, dest = lugar(p.hacia || p.lugar);
-    h += `<div class="tarj"><div style="max-width:300px;margin:0 auto">${M('camino', { medio: p.medio || p.tipo })}</div>
-      <p class="camino-t">En camino a ${esc(dest ? dest.nombre : '')}, en ${esc(p.medio || p.tipo)}</p>
-      <p style="text-align:center">Llegan a las <b>${hl(p.fin)}</b>${difiere(p.fin) ? ` de ${esc(nombreZona(dest && dest.zona))} (${horaCel(p.fin)} en su celular)` : ''}. Falta ${cuenta(T(p.fin) - s.n)}.</p>
-      <button class="btn s" data-ir="#/plan/${esc(p.id)}">Ver este trayecto</button></div>`;
-  } else if (av) {
-    const p = av.p;
-    h += `<div class="aviso urg"><small>Aviso: faltan ${cuenta(T(p.inicio) - s.n)}</small><div class="big">${esc(p.titulo)}, ${hl(p.inicio)}</div><small>${esc(av.a.texto || '')}</small>
-      <div class="fila2">${(p.docs || []).length ? `<button class="btn" data-ir="#/plan/${esc(p.id)}">Ver documentos</button>` : `<button class="btn" data-ir="#/plan/${esc(p.id)}">Ver el plan</button>`}${p.mapa ? `<a class="btn" href="${mapaUrl(p.mapa)}" target="_blank" rel="noopener">Cómo llegar</a>` : ''}</div></div>`;
-  } else if (s.prox) {
-    const p = s.prox;
-    h += `<div class="aviso"><small>Lo próximo, en ${cuenta(T(p.inicio) - s.n)}</small><div class="big">${esc(p.titulo)}</div><small>${diaTxt(diaCel(p.inicio))}, ${hl(p.inicio)}${difiere(p.inicio) ? ` (${horaCel(p.inicio)} en su celular)` : ''}</small>
-      <div class="fila2"><button class="btn" data-ir="#/plan/${esc(p.id)}">Ver el plan</button>${p.mapa ? `<a class="btn" href="${mapaUrl(p.mapa)}" target="_blank" rel="noopener">Cómo llegar</a>` : `<button class="btn" data-ir="#/docs">Documentos</button>`}</div></div>`;
-  } else if (s.despues) {
-    h += `<div class="tarj calma"><div class="m">${M('natural')}</div><div><b>El viaje terminó.</b><br>Pueden archivarlo: queda en Históricos con su itinerario, sin los documentos.<div class="fila2"><button class="btn s" data-accion="archivar" data-id="${esc(V.id)}">Archivar</button></div></div></div>`;
-  }
-  const hoy = hoyCel();
-  let lista = planes().filter(p => diaCel(p.inicio) === hoy);
-  let titulo = 'Hoy, en orden';
-  if (!lista.length && s.prox) { const d = diaCel(s.prox.inicio); lista = planes().filter(p => diaCel(p.inicio) === d); titulo = `Lo que sigue: ${diaTxt(d)}`; }
-  if (lista.length) h += `<div class="sec">${titulo}</div>` + lista.map(p => linea(p)).join('');
-  if (s.antes) h += `<p class="peq" style="margin-top:12px">El viaje empieza en ${cuenta(T(planes()[0].inicio) - s.n)}.</p>`;
-  h += `<p class="peq" style="margin-top:14px">Los avisos con la pantalla apagada llegan por el calendario «${esc(V.calendario || 'Volare · Prueba')}». Aquí adentro los ven al abrir Volare.</p>`;
-  pant().innerHTML = h;
-}
-
-function vRuta() {
-  marcarTab('ruta');
-  if (!V) return sinViaje();
-  const l = lugarActual();
-  cab(V.nombre, V.tipo === 'uno' ? 'Días del viaje' : 'Ruta del viaje');
-  if (V.tipo === 'uno') {
-    const dias = [...new Set(planes().map(p => diaCel(p.inicio)))];
-    pant().innerHTML = exp('Toquen un día para ver sus planes.') + dias.map(d => `<div class="dia">${diaTxt(d)}</div>` + planes().filter(p => diaCel(p.inicio) === d).map(p => linea(p)).join('')).join('');
-    return;
-  }
-  pant().innerHTML = exp('Toquen un lugar para ver todo lo de ese lugar.') + `<div class="paradas">` + V.lugares.map(x => {
-    const fechas = x.desde === x.hasta ? diaTxt(x.desde) : `${diaTxt(x.desde)} a ${diaTxt(x.hasta)}`;
-    const extra = x.papel === 'origen' ? 'salida' : (x.noches ? `${x.noches} noche${x.noches > 1 ? 's' : ''}` : 'de paso');
-    return `<button class="parada" data-ir="#/lugar/${esc(x.id)}">${x.id === l.id ? '<span class="aqui">Están aquí</span>' : ''}<b>${esc(x.nombre)}</b><small>${esc(x.pais)} · ${fechas}, ${extra}</small></button>`;
-  }).join('') + `</div>`;
-}
-
-function docsDe(ids) { return [...new Set(ids)].map(docPorId).filter(Boolean); }
-function botonDoc(d) { return `<button class="doc" data-doc="${esc(d.id)}"><span class="ico-pdf"></span><span>${esc(d.nombre)}<small>${esc((d.de || []).map(x => (V.viajeros.find(v => v.id === x) || {}).nombre || x).join(' y '))}${d.imprimir ? ' · imprimir' : ''}</small></span><span class="ok" data-ok="${esc(d.id)}">✓</span></button>`; }
-function faltaHtml(f) { return `<div class="doc f"><span style="font-weight:800">!</span><span>${esc(f.que)}<small>Falta. ${esc(f.nota || '')}</small></span><span></span></div>`; }
-
-function vLugar(id) {
-  marcarTab('ruta');
-  const x = V && lugar(id); if (!x) return ir('#/ruta');
-  cab(x.nombre, x.desde === x.hasta ? diaTxt(x.desde) : `${diaTxt(x.desde)} a ${diaTxt(x.hasta)}`, '#/ruta');
-  const ps = planes().filter(p => p.lugar === id);
-  const al = (V.alojamientos || []).find(a => a.id === x.alojamiento);
-  let h = '';
-  if (al) h += `<div class="sec">Dónde dormimos</div><div class="tarj"><h3>${esc(al.nombre)}</h3><p>Entrada desde las <b>${esc(al.entrada)}</b>. Salida hasta las <b>${esc(al.salida)}</b>.</p><p>Guardan maletas: ${esc(al.guarda_maletas)}</p>${al.mapa ? `<a class="btn s" href="${mapaUrl({ destino: al.mapa, modo: 'walking' })}" target="_blank" rel="noopener">Cómo llegar</a>` : ''}</div>`;
-  const dias = [...new Set(ps.map(p => diaCel(p.inicio)))];
-  h += `<div class="sec">Planes</div>` + dias.map(d => `<div class="dia">${diaTxt(d)}</div>` + ps.filter(p => diaCel(p.inicio) === d).map(p => linea(p)).join('')).join('');
-  const ids = []; ps.forEach(p => ids.push(...(p.docs || []))); if (al) ids.push(...(al.docs || []));
-  const ds = docsDe(ids);
-  if (ds.length) h += `<div class="sec">Documentos de este lugar (${ds.length})</div>` + ds.map(botonDoc).join('');
-  (V.faltantes || []).filter(f => ps.some(p => p.id === f.plan)).forEach(f => { h += faltaHtml(f); });
-  const g = V.guia && V.guia[id];
-  if (g) h += `<div class="sec">Guía del lugar</div><div class="tarj"><p>${esc(g.resumen)}</p>${g.ver && g.ver.length ? `<p><b>Qué ver:</b> ${g.ver.map(esc).join(' ')}</p>` : ''}${g.comer && g.comer.length ? `<p><b>Comer barato:</b> ${g.comer.map(esc).join(' ')}</p>` : ''}${g.atencion && g.atencion.length ? `<p><b>Atención:</b> ${g.atencion.map(esc).join(' ')}</p>` : ''}${V.nota_guia ? `<p class="peq">${esc(V.nota_guia)}</p>` : ''}</div>`;
-  const ideas = (V.ideas || []).filter(i => i.lugar === id);
-  if (ideas.length) h += `<div class="sec">Ideas de fotos y videos</div>` + ideas.map(ideaHtml).join('');
-  pant().innerHTML = h; marcarGuardados();
-}
-
-function ideaHtml(i) {
-  const txt = esc(i.texto).replace(/\{([of]):([a-z0-9]+)\|([^}]+)\}/g, (m, t, k, s) => `<a class="${t}" data-g="${k}" role="button" tabindex="0">${s}</a>`);
-  return `<div class="tarj idea"><div style="display:flex;gap:10px;align-items:center"><div style="width:44px;flex:none">${M('foto')}</div><h3 style="margin:0">${esc(i.titulo)}</h3></div><p>${txt} ${i.ver ? `<button class="ver" data-verani="${esc(i.ver)}">▶ Ver</button>` : ''}</p><p class="peq"><b style="color:var(--azul)">Azul</b>: funciones de la cámara. <b style="color:#c9562a">Naranja</b>: objetos que se tocan.</p></div>`;
-}
-
-function vPlan(id) {
-  const p = V && (V.planes || []).find(x => x.id === id); if (!p) return ir('#/hoy');
-  marcarTab('ruta');
-  const x = lugar(p.lugar), d = p.hacia ? lugar(p.hacia) : null;
-  cab(p.titulo, `${diaTxt(diaCel(p.inicio))}, ${hl(p.inicio)}`, `#/lugar/${p.lugar}`);
-  let h = `<div class="tarj"><div class="grande">${hl(p.inicio)} · ${esc(p.desde || x.nombre)}</div>`;
-  if (difiere(p.inicio)) h += `<p>Es la hora de ${esc(nombreZona(x.zona))}. En su celular: <b>${horaCel(p.inicio)}</b>.</p>`;
-  if (p.fin) h += `<p>${p.hacia || MOV.includes(p.tipo) ? 'Llegan' : 'Hasta'} a las <b>${hl(p.fin)}</b>${d && d.zona !== x.zona ? ` de ${esc(nombreZona(d.zona))}` : ''}${difiere(p.fin) ? ` (${horaCel(p.fin)} en su celular)` : ''}${p.hasta ? `, ${esc(p.hasta)}` : ''}.</p>`;
-  if (p.numero) h += `<p>${esc(p.medio || p.tipo)} ${esc(p.numero)}</p>`;
-  if (p.distancia) h += `<p>A pie: ${esc(p.distancia)}.</p>`;
-  h += `${tags(p)}</div>`;
-  if (p.ojo) h += `<div class="ojo"><b>Ojo:</b> ${esc(p.ojo)}</div>`;
-  const c = NOTAS[p.id];
-  if (c) h += `<div class="cambio"><b>Cambió: ${esc(c.tipo)}.</b> ${esc(c.nota || '')}<br><span class="peq">Anotado en este celular el ${new Date(c.cuando).toLocaleString('es-CO')}.</span></div>`;
-  const ds = docsDe(p.docs || []);
-  if (ds.length) h += `<div class="sec">Documentos de este plan</div>` + ds.map(botonDoc).join('');
-  if (p.faltante) { const f = (V.faltantes || []).find(z => z.id === p.faltante); if (f) h += faltaHtml(f); }
-  if (p.idea) { const i = (V.ideas || []).find(z => z.id === p.idea); if (i) h += `<div class="sec">Idea de foto o video</div>` + ideaHtml(i); }
-  h += `<div class="fila2">${p.mapa ? `<a class="btn" href="${mapaUrl(p.mapa)}" target="_blank" rel="noopener">Cómo llegar</a>` : ''}<button class="btn s" data-accion="cambio" data-id="${esc(p.id)}">Algo cambió</button></div>`;
-  if ((p.avisos || []).length) h += `<p class="peq" style="margin-top:12px">Avisos: ${p.avisos.map(a => `${hl(new Date(T(p.inicio) - (a.min || 0) * 60000 + offIso(p.inicio) * 60000).toISOString().replace('Z', ''))} («${esc(a.texto)}»)`).join('; ')}.</p>`;
-  if (p.fuente) h += `<p class="peq">De dónde sale este dato: ${esc(p.fuente)}.</p>`;
-  pant().innerHTML = h; marcarGuardados();
-}
-
-function vDocs() {
-  marcarTab('docs');
-  if (!V) return sinViaje();
-  cab(V.nombre, 'Documentos');
-  const s = situacion();
-  if (!filtro.momento) filtro.momento = s.antes ? 'antes' : (s.despues ? 'regreso' : 'durante');
-  const ds = (V.documentos || []).filter(d => (d.momento || 'durante') === filtro.momento && (filtro.de === 'todos' || (d.de || []).includes(filtro.de)));
-  const regDocs = new Set(); planes().filter(p => p.momento === 'regreso').forEach(p => (p.docs || []).forEach(x => regDocs.add(x)));
-  let lista = ds;
-  if (filtro.momento === 'regreso') lista = (V.documentos || []).filter(d => regDocs.has(d.id) && (filtro.de === 'todos' || (d.de || []).includes(filtro.de)));
-  let h = exp('Todos los documentos, en el orden del viaje. El chulito verde quiere decir que están guardados en este celular y abren sin internet.');
-  h += `<div class="seg">${['antes', 'durante', 'regreso'].map(m => `<button data-momento="${m}" class="${filtro.momento === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div>`;
-  h += `<div class="chips"><button data-de="todos" class="${filtro.de === 'todos' ? 'on' : ''}">Todos</button>${V.viajeros.map(v => `<button data-de="${esc(v.id)}" class="${filtro.de === v.id ? 'on' : ''}">${esc(v.nombre)}</button>`).join('')}</div>`;
-  const dias = [...new Set(lista.map(d => d.dia))].sort();
-  h += dias.map(dd => `<div class="dia">${diaTxt(dd)}</div>` + lista.filter(d => d.dia === dd).map(botonDoc).join('')).join('') || '<p class="peq">No hay documentos en este grupo.</p>';
-  if (filtro.momento === 'durante') (V.faltantes || []).forEach(f => { h += faltaHtml(f); });
-  pant().innerHTML = h; marcarGuardados();
-}
-async function marcarGuardados() {
-  if (!V) return;
-  for (const el of document.querySelectorAll('[data-ok]')) {
-    const d = docPorId(el.dataset.ok); const b = d && await dget('docs', V.id + '|' + (d.paginas && d.paginas[0] || d.pdf));
-    if (!b) { el.textContent = '!'; el.style.background = '#b3261e'; el.title = 'No está guardado en este celular'; }
-  }
-}
-
-async function abrirDoc(id) {
-  const d = docPorId(id); if (!d) return;
-  const img = d.paginas && d.paginas[0] ? await dget('docs', V.id + '|' + d.paginas[0]) : null;
-  const pdf = d.pdf ? await dget('docs', V.id + '|' + d.pdf) : null;
-  Object.values(urlsDoc).forEach(u => URL.revokeObjectURL(u)); urlsDoc = {};
-  if (img) urlsDoc.img = URL.createObjectURL(img);
-  if (pdf) urlsDoc.pdf = URL.createObjectURL(pdf);
-  ventanilla(d.nombre, `<p>${esc(d.que_es || '')}</p>${d.imprimir ? '<p><span class="tag r">Llevarlo impreso</span></p>' : ''}
-    ${img ? `<div class="visor" id="visor"><img src="${urlsDoc.img}" alt="${esc(d.nombre)}"></div><p class="peq">Toquen la imagen para ampliarla; con dos dedos también se amplía.</p>` : '<p class="cambio">Este documento no está guardado en este celular. Vuelvan a cargar el viaje desde Mis viajes.</p>'}
-    <div class="fila2">${pdf ? `<button class="btn s" data-accion="compartir" data-id="${esc(d.id)}">Compartir</button><a class="btn s" href="${urlsDoc.pdf}" target="_blank" rel="noopener">Abrir el PDF</a>` : ''}</div>`);
-}
-async function compartir(id) {
-  const d = docPorId(id); const b = await dget('docs', V.id + '|' + d.pdf);
-  const f = new File([b], d.nombre + '.pdf', { type: 'application/pdf' });
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: d.nombre });
-    else { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = d.nombre + '.pdf'; a.click(); }
-  } catch (e) { /* cancelado */ }
-}
-
-/* ---------- Moneda ---------- */
-const fmt = (x, dec) => new Intl.NumberFormat('es-CO', { maximumFractionDigits: dec || 0, minimumFractionDigits: 0 }).format(x);
-function tasas() { let t = null; try { t = JSON.parse(LS.get('volare_tasas') || 'null'); } catch (e) {} return t; }
-async function tasaDelDia() {
-  try {
-    const r = await fetch('https://open.er-api.com/v6/latest/USD', { cache: 'no-store' }); const j = await r.json();
-    if (j.result !== 'success') return null; const cop = j.rates.COP; const a = {};
-    for (const k of ['USD', 'EUR', 'CHF', 'CRC', 'GBP', 'MXN', 'PEN']) if (j.rates[k]) a[k] = cop / j.rates[k];
-    const t = { fecha: new Date().toISOString(), a_COP: a }; LS.set('volare_tasas', JSON.stringify(t)); return t;
-  } catch (e) { return null; }
-}
-function tasaPara(cur) {
-  const mia = parseFloat(String(LS.get('volare_mitasa_' + cur) || '').replace(',', '.'));
-  if (LS.get('volare_usarmia_' + cur) === '1' && mia > 0) return { v: mia, txt: `su tasa: 1 ${cur} = ${fmt(mia, 2)} pesos` };
-  const t = tasas();
-  if (t && t.a_COP[cur]) return { v: t.a_COP[cur], txt: `tasa del día: 1 ${cur} = ${fmt(t.a_COP[cur], 2)} pesos, guardada el ${new Date(t.fecha).toLocaleString('es-CO')}` };
-  if (V && V.tasas && V.tasas.a_COP[cur]) return { v: V.tasas.a_COP[cur], txt: `tasa de ${V.tasas.fuente || 'ejemplo'}: 1 ${cur} = ${fmt(V.tasas.a_COP[cur], 2)} pesos` };
-  return null;
-}
-let monedaElegida = null;
-function vMoneda() {
-  marcarTab('moneda');
-  if (!V) return sinViaje();
-  const l = lugarActual();
-  const disponibles = [...new Set(V.lugares.map(x => x.moneda).filter(c => c !== (V.moneda_casa || 'COP')))];
-  const cur = monedaElegida || (l.moneda !== (V.moneda_casa || 'COP') ? l.moneda : disponibles[0]);
-  cab('Moneda', `Están en ${l.nombre}: ${V.monedas[l.moneda] || l.moneda}`);
-  const t = tasaPara(cur);
-  pant().innerHTML = exp('Escriban el precio en la moneda del lugar y Volare lo pasa a pesos colombianos.') +
-    `<div class="chips">${disponibles.map(c => `<button data-cur="${c}" class="${c === cur ? 'on' : ''}">${esc(V.monedas[c] || c)} (${c})</button>`).join('')}</div>
-    <div class="mon"><label class="peq" for="monto">Cuánto cuesta, en ${esc(V.monedas[cur] || cur)} (${cur})</label><input id="monto" inputmode="decimal" autocomplete="off" placeholder="0"></div>
-    <div class="tarj"><span class="peq">En pesos colombianos, más o menos</span><div class="res" id="res">0</div><p class="peq" id="tasaTxt">${t ? 'Con la ' + esc(t.txt) + '.' : 'Todavía no hay tasa: conéctense a internet una vez.'}</p></div>
-    <div class="sec">Su tasa (la que pagaron al cambiar)</div>
-    <div class="tarj"><label class="peq" for="mia">1 ${cur} = ¿cuántos pesos?</label><input type="text" inputmode="decimal" id="mia" value="${esc(LS.get('volare_mitasa_' + cur) || '')}" placeholder="Ejemplo: 3950">
-    <label style="display:flex;gap:10px;align-items:center;margin-top:10px;font-weight:700"><input type="checkbox" id="usarmia" style="width:24px;height:24px" ${LS.get('volare_usarmia_' + cur) === '1' ? 'checked' : ''}> Usar mi tasa</label></div>
-    <button class="btn s" data-accion="tasa">Actualizar la tasa del día (necesita internet)</button>`;
-  monedaElegida = cur;
-  const calc = () => { const tt = tasaPara(cur); const v = parseFloat(($('#monto').value || '0').replace(/\./g, '').replace(',', '.')) || 0; $('#res').textContent = tt ? fmt(v * tt.v) + ' pesos' : '—'; if (tt) $('#tasaTxt').textContent = 'Con la ' + tt.txt + '.'; };
-  $('#monto').addEventListener('input', calc);
-  $('#mia').addEventListener('input', e => { LS.set('volare_mitasa_' + cur, e.target.value); calc(); });
-  $('#usarmia').addEventListener('change', e => { LS.set('volare_usarmia_' + cur, e.target.checked ? '1' : '0'); calc(); });
-  if (navigator.onLine && (!tasas() || ahora() - T(tasas().fecha) > 6 * 3600000)) tasaDelDia().then(x => { if (x && location.hash.startsWith('#/moneda')) calc(); });
-}
-
-/* ---------- Más, Mis viajes, Históricos ---------- */
-let instalarEvt = null;
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalarEvt = e; });
-const enApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-function vMas() {
-  marcarTab('mas');
-  cab('Más', V ? V.nombre : 'Volare');
-  let h = `<div class="lista-mas">
-    <button data-ir="#/viajes"><span>Mis viajes</span><span>›</span></button>
-    <button data-ir="#/historicos"><span>Históricos</span><span>›</span></button>
-    <button data-accion="revisar"><span>Revisar que todo esté guardado</span><span>›</span></button>
-    <a class="btn s" href="https://claude.ai/" target="_blank" rel="noopener" style="margin-bottom:8px">Abrir Claude</a>
-    ${!enApp() ? `<button data-accion="instalar"><span>Instalar Volare en este celular</span><span>›</span></button>` : ''}
-    <button data-accion="ayuda"><span>¿Cómo funciona Volare?</span><span>›</span></button></div>`;
-  if (desfase) h += `<div class="cambio">Hora simulada para pruebas: ${new Date(ahora()).toLocaleString('es-CO')}. <button class="btn g" data-accion="horareal" style="margin-top:8px">Volver a la hora real</button></div>`;
-  h += `<p class="peq">Volare ${VERSION_APP}${V ? ` · viaje «${esc(V.nombre)}», versión del ${esc(V.version)}` : ''}.</p>`;
-  pant().innerHTML = h;
-}
-function vViajes() {
-  marcarTab('mas');
-  cab('Mis viajes', 'Agregar, archivar o eliminar', '#/mas');
-  const act = VIAJES.filter(v => v._estado !== 'archivado');
-  pant().innerHTML = exp('Aquí están sus viajes. Toquen uno para abrirlo.') + act.map(v => `<div class="tarj">${V && v.id === V.id ? '<span class="tag v">Abierto</span>' : ''}<h3>${esc(v.nombre)}</h3><p>${diaTxt(v.inicio)} a ${diaTxt(v.fin)}</p><p class="peq">${v.tipo === 'uno' ? 'Un solo destino' : `Varios destinos: ${v.lugares.length} lugares`}. Versión del ${esc(v.version)}.</p>
-    <div class="fila2"><button class="btn" data-accion="abrir" data-id="${esc(v.id)}">Abrir</button><button class="btn s" data-accion="archivar" data-id="${esc(v.id)}">Archivar</button></div>
-    <button class="btn g" style="margin-top:8px" data-accion="eliminar" data-id="${esc(v.id)}">Eliminar</button></div>`).join('') +
-    `<button class="btn" data-accion="agregar">+ Agregar o actualizar un viaje</button><p class="peq" style="margin-top:10px">Para actualizar un viaje, escojan el archivo nuevo que les deje Claude: Volare reemplaza el itinerario y conserva los documentos.</p>`;
-}
-function vHistoricos() {
-  marcarTab('mas');
-  cab('Históricos', 'Viajes archivados', '#/mas');
-  const ar = VIAJES.filter(v => v._estado === 'archivado');
-  pant().innerHTML = exp('Los viajes archivados guardan sus fechas y su itinerario, sin los documentos.') + (ar.length ? ar.map(v => `<div class="tarj"><h3>${esc(v.nombre)}</h3><p>${diaTxt(v.inicio)} a ${diaTxt(v.fin)}</p>
-    <details><summary style="cursor:pointer;font-weight:700;padding:8px 0">Ver el itinerario</summary>${v.planes.slice().sort((a, b) => T(a.inicio) - T(b.inicio)).map(p => `<p class="peq"><b>${diaCel(p.inicio).slice(5)} ${hl(p.inicio)}</b> ${esc(p.titulo)}</p>`).join('')}</details>
-    <button class="btn g" data-accion="eliminar" data-id="${esc(v.id)}">Eliminar</button></div>`).join('') : '<p class="peq">Todavía no hay viajes archivados.</p>');
-}
-
-/* ---------- Ventanilla ---------- */
-function ventanilla(titulo, html) {
-  $('#venT').textContent = titulo; $('#venC').innerHTML = html; $('#ven').hidden = false; $('#velo').hidden = false;
-  setTimeout(() => { const x = $('#ven .x'); x && x.focus(); }, 30);
-}
-function cerrarVen() { $('#ven').hidden = true; $('#velo').hidden = true; }
-function banda(txt, boton, fn) { const b = $('#banda'); b.innerHTML = `<span>${esc(txt)}</span>${boton ? `<button>${esc(boton)}</button>` : ''}`; b.hidden = false; if (boton) b.querySelector('button').onclick = fn; }
-
-const ANIM = {
-  caminata: `<svg viewBox="0 0 300 160" style="width:100%;max-width:340px;display:block;margin:0 auto"><rect width="300" height="160" rx="16" fill="#ffd9a8"/><circle cx="240" cy="70" r="26" fill="#f7a24a"/><rect y="104" width="300" height="56" fill="#2f6fa8"/><g style="animation:paseo 4s linear infinite"><circle cx="40" cy="92" r="9" fill="#132235"/><rect x="34" y="100" width="12" height="22" rx="5" fill="#132235"/><circle cx="62" cy="94" r="8" fill="#132235"/><rect x="57" y="101" width="11" height="20" rx="5" fill="#132235"/><rect x="50" y="40" width="3" height="54" fill="#555"/><rect x="45" y="30" width="13" height="14" rx="4" fill="#222"/></g><style>@keyframes paseo{from{transform:translateX(0)}to{transform:translateX(200px)}}</style></svg><p class="peq">Dibujo: los dos caminando con la cámara arriba, sin que se vea el palo.</p>`,
-  planetita: `<svg viewBox="0 0 200 200" style="width:220px;display:block;margin:0 auto"><g style="transform-origin:100px 100px;animation:gira 7s linear infinite"><circle cx="100" cy="100" r="80" fill="#8fd0ff"/><circle cx="100" cy="100" r="46" fill="#a3c46b"/>${[0, 60, 120, 180, 240, 300].map(a => `<rect x="96" y="10" width="8" height="26" fill="#7a5c43" transform="rotate(${a} 100 100)"/>`).join('')}</g><circle cx="92" cy="88" r="7" fill="#c9562a"/><circle cx="108" cy="88" r="7" fill="#c9562a"/><style>@keyframes gira{to{transform:rotate(360deg)}}</style></svg><p class="peq">Dibujo: los dos de pie sobre un mundo pequeño.</p>`
-};
-
-/* ---------- Ayuda para escoger el archivo del viaje (aprobada el 4-dic: en iPhone lo compartido no aparece) ---------- */
-const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const esAndroid = () => /android/i.test(navigator.userAgent);
-function ayudaAgregar() {
-  let h = `<p>Escojan el archivo del viaje que les dejó Claude en Google Drive. Termina en <b>.zip</b> (o en <b>.json</b>, si es solo un cambio en el itinerario).</p>`;
-  if (esIOS()) h += `<div class="ojo"><b>En iPhone</b>, la ventana de archivos solo muestra su <b>Mi unidad</b> de Drive y lo que está <b>En mi iPhone</b>. Lo que otra persona les comparte no aparece ahí, aunque sí se vea en la app Drive.</div>
-    <p><b>Camino:</b> toquen el botón azul de abajo › <b>Explorar</b> (abajo a la derecha) › <b>Drive</b> › la carpeta <b>Volare</b> › el archivo. Si arriba ya dice <b>Drive</b>, busquen de una vez la carpeta.</p>
-    <details class="ayu"><summary>¿No aparece la carpeta Volare? Créenle un acceso directo (una sola vez)</summary><ol>
-      <li>Abran la app <b>Drive</b> y toquen <b>Compartidos</b>, abajo.</li>
-      <li>A la derecha de la carpeta <b>Volare</b>, toquen los tres puntitos.</li>
-      <li>Toquen <b>Agregar acceso directo a Drive</b> (puede decir <b>Añadir acceso directo a Drive</b>).</li>
-      <li>Con <b>Mi unidad</b> a la vista, toquen <b>Agregar</b>.</li>
-      <li>Vuelvan a Volare y toquen otra vez <b>+ Agregar viaje</b>.</li></ol>
-      <p class="peq">Lo que se suba después a esa carpeta les aparece solo, sin repetir esto.</p></details>
-    <details class="ayu"><summary>¿Tampoco así? Guarden una copia en el iPhone</summary><ol>
-      <li>En la app <b>Drive</b>, entren a la carpeta <b>Volare</b>.</li>
-      <li>A la derecha del archivo, toquen los tres puntitos y luego <b>Abrir en</b> (puede decir <b>Enviar una copia</b>).</li>
-      <li>Toquen <b>Guardar en Archivos</b>, luego <b>En mi iPhone</b> y luego <b>Guardar</b>.</li>
-      <li>Vuelvan a Volare: <b>+ Agregar viaje</b> › botón azul › <b>Explorar</b> › <b>En mi iPhone</b> › el archivo.</li></ol>
-      <p class="peq">Esta copia no se actualiza sola: con cada cambio del viaje hay que repetirlo.</p></details>`;
-  else if (esAndroid()) h += `<p><b>Camino:</b> toquen el botón azul de abajo › en la ventana de archivos, las tres rayitas (☰) de arriba a la izquierda › <b>Drive</b> › la carpeta <b>Volare</b> › el archivo.</p>
-    <details class="ayu"><summary>¿No aparece la carpeta Volare?</summary><ol>
-      <li>Abran la app <b>Drive</b> y toquen <b>Compartidos</b>, abajo.</li>
-      <li>A la derecha de la carpeta <b>Volare</b>, toquen los tres puntitos (⋮).</li>
-      <li>Toquen <b>Agregar acceso directo a Drive</b> y luego <b>Agregar</b>.</li>
-      <li>Vuelvan a Volare y toquen otra vez <b>+ Agregar viaje</b>.</li></ol></details>`;
-  return h + `<button class="btn" data-accion="escoger" style="margin-top:12px">Escoger el archivo</button>`;
-}
-
-/* ---------- Acciones ---------- */
-async function accion(a, id, el) {
-  if (a === 'agregar') ventanilla('Agregar un viaje', ayudaAgregar());
-  else if (a === 'escoger') { cerrarVen(); $('#archivo').value = ''; $('#archivo').click(); }
-  else if (a === 'abrir') { LS.set('volare_activo', id); await cargar(); ir('#/hoy'); }
-  else if (a === 'archivar') ventanilla('¿Archivar este viaje?', `<p>Se borran de este celular los documentos del viaje. El viaje queda en <b>Históricos</b>, con sus fechas y su itinerario.</p><p>Google Drive y la carpeta de respaldo no se tocan.</p><div class="fila2"><button class="btn g" data-cerrar>Cancelar</button><button class="btn" data-accion="archivarSi" data-id="${esc(id)}">Sí, archivar</button></div>`);
-  else if (a === 'archivarSi') { await borrarDocs(id); const v = await dget('viajes', id); v._estado = 'archivado'; await dput('viajes', v); cerrarVen(); await cargar(); ir('#/historicos'); }
-  else if (a === 'eliminar') ventanilla('¿Eliminar este viaje?', `<p>Se borran de este celular el itinerario y los documentos de este viaje. No se puede deshacer en el celular.</p><p>Google Drive y la carpeta de respaldo no se tocan: el viaje se puede volver a cargar.</p><div class="fila2"><button class="btn g" data-cerrar>Cancelar</button><button class="btn r" data-accion="eliminarSi" data-id="${esc(id)}">Sí, eliminar</button></div>`);
-  else if (a === 'eliminarSi') { await borrarDocs(id); await ddel('viajes', id); for (const k of await dkeys('notas')) if (String(k).startsWith(id + '|')) await ddel('notas', k); if (LS.get('volare_activo') === id) LS.del('volare_activo'); cerrarVen(); await cargar(); ir('#/viajes'); }
-  else if (a === 'cambio') {
-    ventanilla('¿Qué cambió?', `<p>Esto queda anotado solo en este celular. Si es un cambio de verdad (un vuelo cancelado, una noche más), cuéntenselo también a Claude desde su celular para que ajuste el calendario y el viaje.</p>
-      <div class="chips">${['se retrasó', 'se canceló', 'cambió la hora', 'no lo hicimos', 'otra cosa'].map(t => `<button data-tipo="${t}">${t}</button>`).join('')}</div>
-      <textarea id="notaCambio" rows="3" placeholder="Detalle (opcional)"></textarea>
-      <div class="fila2"><button class="btn" data-accion="cambioSi" data-id="${esc(id)}">Guardar</button>${NOTAS[id] ? `<button class="btn g" data-accion="cambioNo" data-id="${esc(id)}">Quitar el cambio</button>` : ''}</div>`);
-  }
-  else if (a === 'cambioSi') { const sel = document.querySelector('#venC [data-tipo].on'); const nota = { tipo: sel ? sel.dataset.tipo : 'otra cosa', nota: $('#notaCambio').value, cuando: new Date().toISOString() }; await dput('notas', nota, V.id + '|' + id); NOTAS[id] = nota; cerrarVen(); render(); }
-  else if (a === 'cambioNo') { await ddel('notas', V.id + '|' + id); delete NOTAS[id]; cerrarVen(); render(); }
-  else if (a === 'compartir') compartir(id);
-  else if (a === 'tasa') { const t = await tasaDelDia(); ventanilla(t ? 'Tasa actualizada' : 'Sin conexión', t ? '<p>Listo: Volare guardó la tasa de hoy y la usa aunque después no haya internet.</p>' : '<p>No se pudo traer la tasa del día. Volare sigue usando la última que guardó.</p>'); render(); }
-  else if (a === 'revisar') {
-    let n = 0, ok = 0; for (const d of (V ? V.documentos : [])) { n++; if (await dget('docs', V.id + '|' + (d.paginas && d.paginas[0] || d.pdf))) ok++; }
-    let per = null; try { per = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null; if (per === false && navigator.storage.persist) per = await navigator.storage.persist(); } catch (e) {}
-    ventanilla('Revisión', V ? `<p><b>${ok} de ${n}</b> documentos están guardados en este celular.</p><p>${per ? 'El celular marcó estos datos como permanentes.' : 'El celular no confirmó que estos datos sean permanentes; por eso existe la carpeta de respaldo.'}</p>${ok < n ? '<p class="cambio">Faltan documentos: vuelvan a cargar el viaje desde Mis viajes.</p>' : ''}` : '<p>No hay viajes cargados.</p>');
-  }
-  else if (a === 'instalar') {
-    if (instalarEvt) { instalarEvt.prompt(); instalarEvt = null; }
-    else ventanilla('Instalar Volare', /iphone|ipad/i.test(navigator.userAgent) ? '<p>En Safari, toquen el cuadrado con una flecha hacia arriba (Compartir) y luego <b>Agregar a inicio</b>. Desde ahí, abran Volare siempre desde su ícono.</p>' : '<p>En Chrome, toquen los tres puntitos uno encima del otro (⋮), arriba a la derecha, y luego <b>Instalar app</b>. Si el ícono queda con un sello pequeño de Chrome, avísenle a Claude.</p>');
-  }
-  else if (a === 'ayuda') ventanilla('¿Cómo funciona Volare?', '<p><b>Hoy</b> muestra lo próximo y el día en orden. <b>Ruta</b> tiene una entrada por cada lugar. <b>Documentos</b> guarda todo dentro del celular: abre sin internet. <b>Moneda</b> pasa precios a pesos.</p><p>Los avisos con la pantalla apagada llegan por el calendario de Google. Si algo cambia, toquen «Algo cambió» en el plan y cuéntenselo a Claude.</p>');
-  else if (a === 'horareal') { LS.del('volare_ahora'); location.href = location.pathname + '#/mas'; location.reload(); }
-}
-async function borrarDocs(id) { for (const k of await dkeys('docs')) if (String(k).startsWith(id + '|')) await ddel('docs', k); }
-
-async function importar(file) {
-  try {
-    let viaje, blobs = {};
-    const esJson = /\.json$/i.test(file.name) || file.type === 'application/json';
-    if (esJson) viaje = JSON.parse(await file.text());
-    else {
-      if (!window.JSZip) throw new Error('Falta un componente de Volare. Abran la app con internet una vez.');
-      const z = await JSZip.loadAsync(file); const j = z.file('viaje.json');
-      if (!j) throw new Error('Este archivo no trae el viaje (viaje.json).');
-      viaje = JSON.parse(await j.async('string'));
-      for (const n of Object.keys(z.files)) if (n.startsWith('docs/') && !z.files[n].dir) blobs[n] = await z.files[n].async('blob');
-    }
-    if (!viaje || viaje.formato !== 'volare-1' || !viaje.id) throw new Error('Este archivo no es un viaje de Volare.');
-    const previo = await dget('viajes', viaje.id);
-    for (const [p, b] of Object.entries(blobs)) await dput('docs', new Blob([b], { type: p.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg' }), viaje.id + '|' + p);
-    viaje._estado = 'activo'; viaje._cargado = new Date().toISOString();
-    await dput('viajes', viaje); LS.set('volare_activo', viaje.id);
-    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
-    await cargar();
-    const nd = Object.keys(blobs).filter(k => k.endsWith('.pdf')).length;
-    ventanilla(previo ? 'Viaje actualizado' : 'Viaje agregado', `<p><b>${esc(viaje.nombre)}</b>, versión del ${esc(viaje.version)}.</p><p>${nd ? `${nd} documentos quedaron guardados en este celular.` : 'Se actualizó el itinerario; los documentos que ya tenían se conservan.'}</p>`);
-    ir('#/hoy');
-  } catch (e) { ventanilla('No se pudo cargar', `<p>${esc(e.message || e)}</p><p>Revisen que sea el archivo del viaje que les dejó Claude (termina en .zip o .json).</p>`); }
-}
-
-/* ---------- Navegación ---------- */
-function ir(h) { if (location.hash === h) render(); else location.hash = h; }
-function render() {
-  const h = location.hash || '#/hoy'; const [, r, id] = h.split('/');
-  if (r !== 'plan' && r !== 'lugar') LS.set('volare_ruta', h); else LS.set('volare_ruta', h);
-  window.scrollTo(0, 0);
-  ({ hoy: vHoy, ruta: vRuta, lugar: () => vLugar(id), plan: () => vPlan(id), docs: vDocs, moneda: vMoneda, mas: vMas, viajes: vViajes, historicos: vHistoricos }[r] || vHoy)();
-}
-document.addEventListener('click', e => {
-  const t = e.target.closest('[data-ir],[data-accion],[data-doc],[data-g],[data-verani],[data-cerrar],[data-momento],[data-de],[data-cur],[data-tipo]');
-  if (!t) return;
-  if (t.dataset.cerrar !== undefined) return cerrarVen();
-  if (t.dataset.tipo) { t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t)); return; }
-  if (t.dataset.ir) { e.preventDefault(); return ir(t.dataset.ir); }
-  if (t.dataset.accion) { e.preventDefault(); return accion(t.dataset.accion, t.dataset.id, t); }
-  if (t.dataset.doc) return abrirDoc(t.dataset.doc);
-  if (t.dataset.g) { e.preventDefault(); const g = V.glosario && V.glosario[t.dataset.g]; if (g) ventanilla(g.t, `<div style="width:90px;margin:0 auto 8px">${M(g.tipo === 'f' ? 'foto' : 'natural')}</div><p>${esc(g.b)}</p><p class="peq">${g.tipo === 'f' ? 'Función de la cámara.' : 'Objeto que se toca.'}</p>`); return; }
-  if (t.dataset.verani) return ventanilla('Así podría verse', ANIM[t.dataset.verani] || '');
-  if (t.dataset.momento) { filtro.momento = t.dataset.momento; return vDocs(); }
-  if (t.dataset.de) { filtro.de = t.dataset.de; return vDocs(); }
-  if (t.dataset.cur) { monedaElegida = t.dataset.cur; return vMoneda(); }
-});
-document.addEventListener('click', e => { const v = e.target.closest('#visor'); if (v) v.classList.toggle('zoom'); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#ven').hidden) cerrarVen(); if (e.key === 'Enter' && e.target.dataset && e.target.dataset.g) e.target.click(); });
-$('#velo').addEventListener('click', cerrarVen);
-$('#atras').addEventListener('click', () => ir($('#atras').dataset.ir || '#/hoy'));
-$('#archivo').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) importar(f); });
-window.addEventListener('hashchange', render);
-window.addEventListener('online', render); window.addEventListener('offline', render);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') render(); });
-setInterval(() => { if ($('#ven').hidden && (location.hash === '' || location.hash.startsWith('#/hoy'))) vHoy(); }, 30000);
-
-/* ---------- Actualizaciones de la app (lección de MiMeta: revisar al volver a la app) ---------- */
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(reg => {
-    const avisar = w => banda('Hay una versión nueva de Volare.', 'Actualizar', () => w.postMessage('saltar'));
-    if (reg.waiting) avisar(reg.waiting);
-    reg.addEventListener('updatefound', () => { const w = reg.installing; if (w) w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) avisar(w); }); });
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
-  }).catch(() => {});
-  let recargado = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargado) { recargado = true; location.reload(); } });
-}
-
-/* ---------- Arranque: abre donde la dejaron ---------- */
-(async function () {
-  try { await cargar(); } catch (e) { pant().innerHTML = `<p class="cambio">Este navegador no deja guardar datos. Abran Volare desde Chrome (Samsung) o Safari (iPhone).</p>`; return; }
-  if (!location.hash) { const r = LS.get('volare_ruta'); if (r) { location.replace(r); } }
-  render();
-  if (/iphone|ipad/i.test(navigator.userAgent) && !enApp()) banda('Para instalar Volare: Compartir (cuadrado con flecha) › Agregar a inicio.', 'Entendido', () => { $('#banda').hidden = true; });
-})();
+let pint=0;
+function pinta(){const a=$('#app');if(S.ini){a.innerHTML=INICIO[S.ini]();return}
+ const viejo=$('main',a),y=S.r===pint.r&&S.id===pint.id&&viejo?viejo.scrollTop:0;let h;try{h=(P[S.r]||P.hoy)()}catch(e){console.error(e);h=cab('Volare','',1)+`<main><p>Esta pantalla no abrió. Vuelve a Hoy.</p><p class="pq">${esc(e.message)}</p>${B('tab:hoy','Ir a Hoy')}</main>`+tabs('hoy')}
+ const v=S.ven&&VEN[S.ven]&&VEN[S.ven](S.vid),ha=AUK&&!AU.paused&&/^p-|^inicio/.test(AUK);
+ a.innerHTML=`<div class="pan ${ha?'habla':''}">${PRU&&S.r!=='prueba'?`<button class="pru" data-k="go:prueba">${I('prueba',20)}<span>Prueba: paso ${PRU.paso+1} de ${PRUEBA.pasos.length}</span><u>Volver</u></button>`:''}${h}${v?`<button class="velo" data-k="x" aria-label="Cerrar"></button><section class="vent" role="dialog"><button class="cx" data-k="x" aria-label="Cerrar">${I('x',20)}</button><h4>${v[0]}</h4>${v[1]}</section>`:''}</div>`;
+ pint={r:S.r,id:S.id};const mn=$('main',a);if(mn&&y)mn.scrollTop=y;if(S.r==='dias'&&!y)$('#hoyd')?.scrollIntoView();ajusta();lector()}
+/* La mascota siempre completa: si sobra espacio, grande sobre el blanco; si no, en su propia franja, más pequeña. */
+function ajusta(){const f=$('.fr'),m=$('main');if(!f||!m||f.classList.contains('gr'))return;const u=[...m.children].filter(x=>x.offsetHeight).at(-1),fin=u?u.offsetTop+u.offsetHeight:0,lib=m.clientHeight+f.offsetHeight-fin-16;if(lib>=150){const h=Math.min(260,lib,(m.clientWidth-20)/1.115),t=$('p',f).textContent;f.classList.add('gr');const b=$('button',f);b.style.height=h+'px';b.style.width=h*1.115+'px';f.style.bottom=($('.tabs')?.offsetHeight||0)+4+'px'}}
+addEventListener('resize',()=>{if(!/INPUT|TEXTAREA/.test(document.activeElement?.tagName))pinta()});
+/* ---------- Navegación: el botón Atrás del celular también sirve ---------- */
+function ir(o,reemplaza){S={...S,det:null,ven:null,vid:null,sec:undefined,gu:null,gps:null,cb:null,err:null,intro:0,...o};history[reemplaza?'replaceState':'pushState']({...limpio()},'');pinta()}
+const limpio=()=>{const{viajes,h,rev,sm,...o}=S;return JSON.parse(JSON.stringify(o))};
+addEventListener('popstate',e=>{cierraHoja();if(e.state&&e.state.r){const{viajes,h,rev}=S;S={...e.state,viajes,h,rev,intro:0};pinta()}else{S={r:'hoy'};history.replaceState(limpio(),'');pinta()}});
+const ven=(v,id)=>{const habia=S.ven;S.ven=v;S.vid=id;S.err=null;history[habia?'replaceState':'pushState'](limpio(),'');pinta()};
+/* ---------- Toques ---------- */
+document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-k]');if(!b)return;const k=b.dataset.k,[a,x,...r]=k.split(':'),id=r.join(':');
+ if(a==='x')return S.ven?history.back():pinta();
+ if(a==='atras')return history.length>1?history.back():ir({r:'hoy'});
+ if(a==='tab')return ir({r:x,id:null},S.r===x);
+ if(a==='go'){const o={r:x,id:id||null};if(x==='viajes'){o.viajes=await listaViajes()}if(x==='hist')o.h=await leeJson(`viajes/${id}/viaje.json`);if(x==='revisar'){o.rev=[];o.revf=0}if(x==='avisos'){o.avm=null;o.paso=1}ir(o,!!S.ven);if(x==='revisar')revisar();return}
+ if(a==='gllegar'){const g=V.guias[x];return ir(g.geo?{r:'llegar',id:g.plan||null,gu:x}:{r:'llegar',id:g.plan})}
+ if(a==='ven')return ven(x,id);
+ if(a==='nec'){const p=V&&plan(S.r==='hoy'?S.pl:S.r==='plan'?S.id:null);if(S.r==='hoy'&&!RED&&!momento().en)vozApp('sinred');else p?vozPlan(p):vozApp('inicio');return ven('nec')}
+ if(a==='hablaplan')return vozPlan(plan(S.id));
+ if(a==='det'){S.det=S.det===x?null:x;return pinta()}
+ if(a==='sec'){S.sec=S.sec==x||(S.sec===undefined&&x==='0')?-1:x;return pinta()}
+ if(a==='set'){S[x]=id;if(x==='cur')S.monto=S.monto;return pinta()}
+ if(a==='cfg'){await cfg({[x]:x==='quien'?id:+id});if(x==='quien'&&CFG.avId)registraAviso().catch(()=>{});return pinta()}
+ if(a==='voz')return vozApp(x);
+ if(a==='lee'){if(AUK===x&&!AU.paused)return AU.pause();if(AUK===x)return AU.play();const u=V.id==='prueba'?'voz/guia.mp3':await url(base()+'audio/'+x+'.mp3');if(!u)return aviso('Esta voz todavía no está en el celular','Con internet, toca Más y «Buscar novedades».');await suena(x,u,0);return lector()}
+ if(a==='salto'){if(AUK)AU.currentTime=Math.max(0,AU.currentTime+ +x);return}
+ if(a==='doc')return hoja(x);
+ if(a==='cb'){S.cb={...(S.cb||{}),tipo:x};return pinta()}if(a==='cbm'){S.cb.min=+x;return pinta()}
+ if(a==='cbok')return guardaCambio(x);if(a==='cbno'){delete CAM[x];await kv('cam-'+V.id,CAM);encola('estado/cambios/'+V.id+'.'+x+'.json',null);return history.back()}
+ if(a==='mia'){const v=parseFloat(($('#mt').value||'').replace(/\./g,'').replace(',','.'));if(v)await cfg({mia:{...(CFG.mia||{}),[x]:v}});return history.back()}if(a==='miano'){const o={...CFG.mia};delete o[x];await cfg({mia:o});return history.back()}
+ if(a==='gps')return gps();
+ if(a==='sinc'){S.sm=null;ven('sinc');return sincroniza(1)}
+ if(a==='rev')return revisar();
+ if(a==='abrir'){await abreViaje(x);return ir({r:'hoy',intro:1})}
+ if(a==='archivar'||a==='eliminar'){await saca(x,a==='eliminar');S.viajes=await listaViajes();history.back();return setTimeout(pinta,60)}
+ if(a==='traer'){const e={...(CFG.est||{})};delete e[x];await cfg({est:e});S.sm=null;ven('sinc');return sincroniza(1)}
+ if(a==='llave')return ponLlave($('#ll').value);
+ if(a==='claude')return aClaude(k.slice(7));if(a==='clenvia')return aClaude($('#cl').value);
+ if(a==='avon')return activaAvisos();if(a==='avprueba')return pruebaAviso();
+ if(a==='cierrahoja')return history.back();if(a==='codigo')return hojaCodigo(x);if(a==='pdf')return compartePdf(x);if(a==='irplan')return ir({r:'plan',id:x});
+ if(INICIO.toque(a,x))return;PRUEBA.toque(a,x,id)});
+document.addEventListener('input',e=>{if(e.target.dataset.monto!==undefined){S.monto=e.target.value;$('.res b').textContent=pesos(S.monto,+e.target.dataset.monto)}if(e.target.id==='nota'&&PRU){PRU.nota[PRU.paso]=e.target.value;kv('prueba',PRU)}});
+document.addEventListener('change',e=>{if(e.target.id==='arch'&&e.target.files[0])cargaZip(e.target.files[0])});
+const aClaude=t=>{const u='https://claude.ai/new?q='+encodeURIComponent('VIAJES: lee la bitácora y haz este cambio en Volare: '+t);open(u,'_blank')};
+let avT;function aviso(t,b,k){clearTimeout(avT);$('.avi')?.remove();const e=document.createElement('button');e.className='avi';e.innerHTML=`<b>${esc(t)}</b>${esc(b||'')}`;e.onclick=()=>{e.remove();if(k)ir({r:'plan',id:k})};$('#app').append(e);avT=setTimeout(()=>e.remove(),8000)}
+function gps(){if(!navigator.geolocation)return aviso('Este celular no dejó usar el GPS');aviso('Buscando dónde están…','Si el celular pregunta, toca «Permitir».');navigator.geolocation.getCurrentPosition(p=>{$('.avi')?.remove();S.gps=[p.coords.latitude,p.coords.longitude];pinta();if(S.fuera)pinta()},e=>aviso(e.code===1?'No hay permiso para el GPS':'No encontró la señal','El punto naranja sigue avanzando con el horario.'),{enableHighAccuracy:true,timeout:20000,maximumAge:30000})}
+/* ---------- Documentos en grande ---------- */
+let WL;const despierta=async on=>{try{if(on)WL=await navigator.wakeLock?.request('screen');else{await WL?.release();WL=null}}catch{}};
+const cierraHoja=()=>{const h=$('.hoja');if(h){h.remove();despierta(0)}};
+async function hoja(id){const d=V.docs[id];if(!d)return;if(d.falta)return ven('falta',id);const e=document.createElement('div');e.className='hoja';const im=await Promise.all(d.pg.map(p=>url(base()+'docs/'+p)));if(!im.some(Boolean))return aviso('Este documento no está en el celular','Con internet, toca Más y «Buscar novedades».');
+ e.innerHTML=`<header><b>${esc(d.n)}</b><button class="cx" data-k="cierrahoja" aria-label="Cerrar">${I('x',22)}</button></header><div class="hojas">${im.filter(Boolean).map((s,i)=>`<img src="${s}" alt="Hoja ${i+1}">`).join('')}</div><footer>${d.cod&&d.cod.length?B('codigo:'+id,'Código en grande','','docs'):''}${B('pdf:'+id,'Abrir o enviar','s','comp')}</footer>`;
+ $('.hojas',e).onclick=()=>$('.hojas',e).classList.toggle('gra');$('#app').append(e);history.pushState(limpio(),'')}
+async function hojaCodigo(id){const d=V.docs[id],e=$('.hoja');const y=(d.codn||[]).indexOf(CFG.quien),or=d.cod.map((c,i)=>i).sort((a,b)=>(b===y)-(a===y)),im=await Promise.all(or.map(i=>url(base()+'docs/'+d.cod[i])));$('.hojas',e).className='cod';$('.cod',e).onclick=null;$('.cod',e).innerHTML=im.map((s,j)=>`<img src="${s}" alt="Código"><b style="margin-bottom:34px">${esc(d.codn?d.codn[or[j]]:d.q==='todos'?'':d.q)}</b>`).join('')+'<p class="pq">Sube el brillo de la pantalla. No se apaga mientras esté aquí.</p>';$('.cod',e).scrollTop=0;despierta(1);e.querySelector('[data-k^=codigo]').remove()}
+async function compartePdf(id){const d=V.docs[id],a=await lee(base()+'docs/'+d.pdf);if(!a)return aviso('El original no está en el celular');const f=new File([a.buf],d.n+'.pdf',{type:'application/pdf'});try{if(navigator.canShare?.({files:[f]}))return await navigator.share({files:[f],title:d.n})}catch(e){if(e.name==='AbortError')return}open(URL.createObjectURL(f),'_blank')}
+/* ---------- Cambios ---------- */
+async function guardaCambio(id){const c=S.cb||{},p=plan(id);if(!c.tipo)return aviso('Escoge qué pasó');const o={plan:id,tipo:c.tipo,quien:CFG.quien||'',t:Math.round(seg())};
+ if(c.tipo==='retraso'){if(!c.min)return aviso('Escoge cuánto se retrasó');o.min=DELTA(p)/60+c.min}
+ if(c.tipo==='hora'){const h=$('#hn')?.value;if(!h)return aviso('Escribe la hora nueva');const q=parte(p.u,p.tz,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}),[a,b]=h.split(':');o.min=(+a*60+ +b)-(+q.hour*60+ +q.minute)}
+ CAM[id]=o;await kv('cam-'+V.id,CAM);if(V.id!=='prueba')encola('estado/cambios/'+V.id+'.'+id+'.json',o);S.cb=null;ven('listo')}
+async function encola(ruta,o){COLA=COLA.filter(x=>x[0]!==ruta);COLA.push([ruta,o]);await kv('cola',COLA);vacia()}
+async function vacia(){if(!CFG.llave||!navigator.onLine)return;for(const q of [...COLA]){try{await sube(q[0],q[1]);COLA=COLA.filter(x=>x!==q);await kv('cola',COLA)}catch(e){break}}}
+/* ---------- Conexión con el lugar privado (GitHub) ---------- */
+const gh=async(r,o={},raw)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),45000);try{const x=await fetch(API+r,{...o,cache:'no-store',signal:c.signal,headers:{Authorization:'Bearer '+CFG.llave,Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(o.headers||{})}});if(!x.ok){const e=new Error('GitHub '+x.status);e.st=x.status;throw e}return raw?x.arrayBuffer():x.status===204?null:x.json()}finally{clearTimeout(t)}};
+const b64=s=>btoa(Array.from(new TextEncoder().encode(s),c=>String.fromCharCode(c)).join('')),rutaU=r=>'/contents/'+r.split('/').map(encodeURIComponent).join('/');
+async function sube(ruta,o){let sha;try{sha=(await gh(rutaU(ruta))).sha}catch(e){if(e.st!==404)throw e}if(o===null){if(sha)await gh(rutaU(ruta),{method:'DELETE',body:JSON.stringify({message:'Volare',sha})});return}await gh(rutaU(ruta),{method:'PUT',body:JSON.stringify({message:'Volare',content:b64(JSON.stringify(o)),sha})})}
+const quiero=r=>{const m=r.match(/^viajes\/([^/]+)\/(.+)$/);if(m){const e=(CFG.est||{})[m[1]];return!e&&m[2]!=='avisos.json'||(e==='archivado'&&m[2]==='viaje.json')}return/^estado\/cambios\//.test(r)};
+const errRed=e=>e.st===401?['La llave no sirvió','Está vencida o quedó mal pegada.','perdido',['ven:llave','Poner la llave']]:e.st===404?['No encontré el viaje','La llave no tiene permiso para el lugar privado, o el nombre no quedó igual.','perdido',['ven:llave','Poner la llave']]:e.st===403?['GitHub pidió esperar','Intenta en unos minutos.','espera']:['No hay conexión','Lo guardado sigue sirviendo. Intenta cuando haya internet.','sinred'];
+async function sincroniza(ver,prog){if(SINC)return SINC;const fin=m=>{if(ver){S.sm=m;if(S.ven==='sinc')pinta()}};if(!CFG.llave){fin(['Falta la llave','Con ella llegan solos los documentos nuevos.','perdido',['ven:llave','Poner la llave']]);return}
+ SINC=(async()=>{try{await vacia();const T=(await gh('/git/trees/main?recursive=1')).tree.filter(x=>x.type==='blob'&&quiero(x.path)),H=await indice(),nu=T.filter(x=>H[x.path]!==x.sha).sort((a,b)=>/json$/.test(b.path)-/json$/.test(a.path)||a.size-b.size),R=new Set(T.map(x=>x.path));let n=0,tot=nu.reduce((a,x)=>a+x.size,0)||1,lle=0;
+  prog?.(0,nu.length);const cola=[...nu],obra=async()=>{while(cola.length){const x=cola.shift();let buf;for(let i=0;;i++)try{buf=await gh('/git/blobs/'+x.sha,{},1);break}catch(e){if(i>=2||[401,403,404].includes(e.st))throw e;await new Promise(r=>setTimeout(r,1500))}await guarda(x.path,x.sha,buf);suelta(x.path);n++;lle+=x.size;prog?.(lle/tot,nu.length-n);if(ver&&S.ven==='sinc'){const p=$('.vent p');if(p)p.textContent=`Guardando: ${Math.round(lle/tot*100)} %`}}};await Promise.all([1,2,3,4].map(obra));
+  for(const r in H)if(quiero(r)&&!R.has(r)&&!r.startsWith('viajes/prueba/')&&!(r.startsWith('viajes/')&&H[r]==='zip'))await quita(r);
+  await cfg({sinc:Math.round(seg())});if(nu.length||ver){await recarga()}const dn=nu.filter(x=>/docs\/.*pdf$/.test(x.path)).length;fin(['Volare está al día',nu.length?(dn?`Llegaron ${dn} ${dn===1?'documento':'documentos'}. Ya abren sin internet.`:'Llegaron cambios al itinerario.'):'No hay nada nuevo.','concierto']);if(nu.length&&!ver&&!S.ini){pinta();aviso('Volare trajo novedades',dn?`${dn} ${dn===1?'documento nuevo':'documentos nuevos'}, ya guardados.`:'El itinerario quedó al día.')}return nu.length}catch(e){fin(errRed(e));if(prog)throw e}finally{SINC=null}})();return SINC}
+async function recarga(){const H=await indice();CAM={};if(V&&V.id==='prueba')return CAM=(await kv('cam-prueba'))||{};if(!V||!H[`viajes/${V.id}/viaje.json`]){const L=Object.keys(H).map(r=>r.match(/^viajes\/([^/]+)\/viaje\.json$/)).filter(m=>m&&m[1]!=='prueba'&&!(CFG.est||{})[m[1]]).map(m=>m[1]);if(L.length)return abreViaje(L.includes(CFG.act)?CFG.act:L[0]);V=null;return}await abreViaje(V.id)}
+async function abreViaje(id){const v=await leeJson(`viajes/${id}/viaje.json`);if(!v)return;V=v;if(id!=='prueba')await cfg({act:id});CAM=id==='prueba'?(await kv('cam-prueba'))||{}:{};if(id!=='prueba'){const H=await indice();for(const r in H)if(r.startsWith('estado/cambios/'+id+'.')){const c=await leeJson(r);if(c)CAM[c.plan]=c}for(const[r,o]of COLA){const m=r.match(/^estado\/cambios\/([^.]+)\.(.+)\.json$/);if(m&&m[1]===id){if(o)CAM[m[2]]=o;else delete CAM[m[2]]}}}programa()}
+async function listaViajes(){const H=await indice(),o=[];for(const r in H){const m=r.match(/^viajes\/([^/]+)\/viaje\.json$/);if(m&&m[1]!=='prueba'){const v=await leeJson(r);o.push({id:m[1],n:v.n,sub:v.sub,e:(CFG.est||{})[m[1]]||(V&&V.id===m[1]?'abierto':'')})}}return o}
+async function saca(id,todo){const H=await indice();for(const r in H)if(r.startsWith(`viajes/${id}/`)&&(todo||!r.endsWith('viaje.json'))){await quita(r);suelta(r)}await cfg({est:{...(CFG.est||{}),[id]:todo?'eliminado':'archivado'}});if(V&&V.id===id){V=null;await recarga()}}
+async function ponLlave(t){t=(t||'').trim().replace(/\s/g,'');if(!/^gh|^github_pat_/.test(t)){S.err='Eso no parece la llave. Debe empezar por github_pat_';return pinta()}const v=CFG.llave;CFG.llave=t;try{await gh('');await cfg({llave:t,est:CFG.est||{}});if(S.ini)return INICIO.baja();S.sm=null;ven('sinc');sincroniza(1)}catch(e){CFG.llave=v;const m=errRed(e);S.err=m[0]+'. '+m[1];pinta()}}
+async function cargaZip(f){try{const z=await JSZip.loadAsync(f),L=Object.values(z.files).filter(x=>!x.dir&&/^viajes\//.test(x.name));if(!L.length)throw 0;let i=0;const est={...(CFG.est||{})};for(const x of L){const b=await x.async('arraybuffer'),c=new TextEncoder().encode(`blob ${b.byteLength}\0`),u=new Uint8Array(c.length+b.byteLength);u.set(c);u.set(new Uint8Array(b),c.length);const s=[...new Uint8Array(await crypto.subtle.digest('SHA-1',u))].map(y=>y.toString(16).padStart(2,'0')).join('');await guarda(x.name,s,b);suelta(x.name);delete est[x.name.split('/')[1]];INICIO.prog?.(++i/L.length,L.length-i)}await cfg({est});V=null;await recarga();if(S.ini)return INICIO.sigue();S.sm=['Viaje guardado','Ya abre sin internet.','empacar'];ven('sinc')}catch(e){console.error(e);if(S.ini){S.err='Ese archivo no es un viaje de Volare.';return pinta()}aviso('Ese archivo no es un viaje de Volare')}}
+/* ---------- Tasa del día ---------- */
+async function tasas(){if(!navigator.onLine||CFG.tasasT&&seg()-CFG.tasasT<20*3600)return;try{const j=await(await fetch('https://open.er-api.com/v6/latest/COP')).json(),o={COP:1};for(const k in MON)if(j.rates[k])o[k]=1/j.rates[k];await cfg({tasas:o,tasasT:j.time_last_update_unix});if(S.r==='moneda'&&document.activeElement?.tagName!=='INPUT')pinta()}catch{}}
+/* ---------- Avisos ---------- */
+const u8=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),c=>c.charCodeAt(0)),u64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+async function clavePublica(){try{return new TextDecoder().decode(await gh(rutaU('avisos/clave_publica.txt'),{},1)).trim()}catch(e){if(e.st!==404)throw e}
+ const k=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']),j=await crypto.subtle.exportKey('jwk',k.privateKey),pub=u64(await crypto.subtle.exportKey('raw',k.publicKey)),g=await gh('/actions/secrets/public-key');
+ await gh('/actions/secrets/CLAVE_AVISOS',{method:'PUT',body:JSON.stringify({encrypted_value:sellar(j.d,g.key),key_id:g.key_id})});await gh(rutaU('avisos/clave_publica.txt'),{method:'PUT',body:JSON.stringify({message:'Avisos',content:b64(pub)})});return pub}
+async function registraAviso(){const reg=await navigator.serviceWorker.ready,pub=await clavePublica();let s=await reg.pushManager.getSubscription();if(s&&u64(s.options.applicationServerKey)!==pub){await s.unsubscribe();s=null}if(!s)s=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:u8(pub)});const id=CFG.avId||Math.random().toString(36).slice(2,10);await sube(`avisos/celulares/${id}.json`,{quien:CFG.quien||'',s:s.toJSON()});await cfg({avId:id,h24av:CFG.h24});return id}
+async function activaAvisos(){S.avm=null;if(!('PushManager'in window)||!('Notification'in window)){S.avm='Aquí no se puede. En iPhone, Volare debe estar instalada en la pantalla de inicio.';S.paso=2;return pinta()}if(!CFG.llave){S.avm='Falta la llave de Volare. Ponla en Más, Ajustes.';S.paso=2;return pinta()}
+ const p=await Notification.requestPermission();if(p!=='granted'){S.avm='El celular no dio permiso. Se cambia en los ajustes del celular, en Notificaciones, Volare.';S.paso=2;return pinta()}S.paso=2;pinta();try{await registraAviso();S.avm=null;if(S.ini)return INICIO.fin();pinta()}catch(e){console.error(e);S.avm=e.st===403||e.st===404?'A la llave le falta un permiso (Secrets o Contents). Revisa los pasos con los que la creaste.':'No se pudo conectar. Intenta con internet.';if(S.ini)S.ini='avisos';pinta()}}
+async function mandaPrueba(L){const id=CFG.avId;if(!id)throw new Error('sin avisos');await gh(rutaU(`avisos/pruebas/${id}-${Math.round(seg())}.json`),{method:'PUT',body:JSON.stringify({message:'Prueba',content:b64(JSON.stringify({para:id,avisos:L}))})})}
+async function pruebaAviso(){S.avm='Mandando…';pinta();try{await mandaPrueba([{c:Math.round(seg())+75,t:'Los avisos funcionan',b:'Este llegó con el ícono de Volare. Así van a ser todos.'}]);S.avm='Listo. Apaga la pantalla y espera dos minutos.'}catch{S.avm='No se pudo mandar. Revisa el internet.'}pinta()}
+let PRG=[];async function programa(){PRG.forEach(clearTimeout);PRG=[];if(!V)return;const t=seg();for(const p of V.planes){const d=U(p)-t;if(d>0&&d<6*3600&&!muerto(p))PRG.push(setTimeout(()=>{pinta();if(document.visibilityState==='visible'){aviso('¡Volare! '+p.t,p.di,p.id);if(!CFG.mudo)vozPlan(p)}},d*1000))}}
+/* ---------- Revisión ---------- */
+async function revisar(){const R=S.rev=[],pon=(t,e,d)=>{R.push([t,e,d]);if(S.r==='revisar')pinta()};S.revf=0;const H=await indice();
+ const sw=!!navigator.serviceWorker?.controller,c=await caches?.keys?.()||[];pon('La app abre sin internet',+sw,sw?'':'Cierra Volare, ábrela otra vez y revisa.');
+ pon('Instalada en la pantalla de inicio',matchMedia('(display-mode: standalone)').matches||navigator.standalone?1:0,matchMedia('(display-mode: standalone)').matches||navigator.standalone?'':'Ahora está abierta en el navegador.');
+ const v=c.filter(x=>!x.startsWith('volare2-')),bd=indexedDB.databases?(await indexedDB.databases()).filter(x=>x.name==='volare'):[];pon('No quedan restos de la app de prueba',+(!v.length&&!bd.length),v.length||bd.length?'Se están borrando. Revisa otra vez.':'');
+ if(V&&V.id!=='prueba'){const b=base(),D=Object.values(V.docs).filter(d=>!d.falta),f=[];for(const d of D)for(const x of[...d.pg,...(d.cod||[]),d.pdf]){const a=await lee(b+'docs/'+x);if(!a||a.buf.byteLength<200)f.push(d.n)}pon(`${D.length} documentos guardados`,+!f.length,f.length?'Faltan: '+[...new Set(f)].join(', '):'');
+  const vz=V.planes.filter(p=>!H[b+'audio/p-'+p.id+'.mp3']).length+Object.keys(V.guias).filter(g=>!H[b+'audio/r-'+g+'.mp3']||!H[b+'audio/c-'+g+'.mp3']).length;pon('Las voces están completas',+!vz,vz?`Faltan ${vz}. Toca «Buscar novedades».`:'');const fa=Object.values(V.docs).filter(d=>d.falta).map(d=>d.n);if(fa.length)pon('Documentos que aún no existen',-1,fa.join(', '))}else pon('Hay un viaje cargado',+!!V,V?'Está abierto el de prueba.':'Pon la llave o carga el archivo.');
+ if(CFG.llave&&navigator.onLine){try{await gh('');pon('La llave funciona',1)}catch(e){pon('La llave funciona',0,errRed(e)[1])}}else pon('La llave funciona',CFG.llave?-1:0,CFG.llave?'Se revisa con internet.':'Falta ponerla.');
+ let av=0;try{av=+(Notification.permission==='granted'&&!!CFG.avId&&!!await(await navigator.serviceWorker.ready).pushManager.getSubscription())}catch{}pon('Los avisos están activados',av,av?'':'Actívalos en Más, Avisos.');
+ pon('Cambios sin mandar',COLA.length?-1:1,COLA.length?COLA.length+' esperan internet.':'Ninguno.');let ps=0;try{ps=await navigator.storage.persist()}catch{}pon('El celular no borra estos datos solo',ps?1:-1,ps?'':'El celular decide. Abran Volare seguido.');S.revf=1;if(S.r==='revisar')pinta();return R}
+/* ---------- Primera vez ---------- */
+const inst=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone,IOS=/iPhone|iPad/.test(navigator.userAgent);let INSTALA=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();INSTALA=e;if(S.ini==='instala')pinta()});
+const pg=(a,t,p,b)=>`<div class="pan"><main class="cen" style="padding-top:calc(26px + var(--at))"><div class="avm">${M(a)}</div><h4>${t}</h4>${p}${b}</main></div>`,er=()=>S.err?`<p class="roj">${esc(S.err)}</p>`:'';
+const INICIO={
+instala:()=>pg('inicio','Primero, instálala',IOS?`<ol class="nu" style="text-align:left"><li>En Safari, toca el botón <b>Compartir</b>: un cuadrado con una flecha hacia arriba. Si no lo ves, toca antes los tres puntos en fila (···), abajo a la derecha.</li><li>Baja un poco y toca <b>Agregar a pantalla de inicio</b> o <b>Agregar a Inicio</b>.</li><li>Toca <b>Agregar</b>, arriba a la derecha.</li><li>Cierra Safari y abre <b>Volare</b> desde el ícono nuevo.</li></ol>`:INSTALA?'<p>Queda con su ícono, como cualquier app.</p>':`<ol class="nu" style="text-align:left"><li>Arriba a la derecha de Chrome, toca los tres puntitos, uno encima del otro.</li><li>Toca <b>Agregar a la pantalla principal</b> o <b>Instalar app</b>.</li><li>Toca <b>Instalar</b>.</li><li>Cierra Chrome y abre <b>Volare</b> desde el ícono nuevo.</li></ol>`,(INSTALA?B('ini:instalar','Instalar Volare','an'):'')+B('ini:llave','Seguir sin instalar','s an')),
+llave:()=>pg('documentos','Pon la llave','<p>Es el texto que empieza por <b>github_pat_</b>. Solo se pone una vez.</p>',`<input class="tx" id="ll" type="password" autocomplete="off" placeholder="Pega aquí la llave">${er()}${B('llave','Continuar','an')}<label class="b s an">${I('docs',20)}<span>No la tengo: usar el archivo</span><input type="file" id="arch" accept=".zip,application/zip" hidden></label>${B('ini:prueba','Solo quiero probarla','g an')}<p class="pq" style="margin-top:10px">No la escribas en ningún chat.</p>`),
+baja_:()=>pg('empacar','Guardando el viaje','<p id="pt">Son unos 40 MB. Mejor con wifi. No cierres Volare.</p><div class="bar"><i id="pb" style="width:2%"></i></div>',S.err?er()+B('ini:rebaja','Seguir','an'):''),
+quien:()=>pg('inicio','¿Quién usa este celular?','<p>Así salen primero tus tiquetes.</p>',V.personas.map(x=>B('ini:soy:'+x[0],x[0],'s an')).join('')),
+avisos:()=>pg('madrugar','Que te avise a tiempo','<p>Cuando toques el botón, el celular pregunta si permites notificaciones. Toca <b>Permitir</b>.</p>'+(S.avm?`<p class="roj">${esc(S.avm)}</p>`:''),B('avon','Activar los avisos','an','camp')+B('ini:fin','Después','s an')),
+toque(a,x){if(a!=='ini')return 0;if(x==='instalar'){INSTALA.prompt();INSTALA.userChoice.then(()=>{INSTALA=null;pinta()})}else if(x==='llave'){S.ini='llave';pinta()}else if(x==='rebaja')INICIO.baja();else if(x==='fin')INICIO.fin();else if(x==='prueba')cfg({listo:1}).then(()=>PRUEBA.abre());else return 0;return 1},
+prog(f,q){const b=$('#pb');if(b)b.style.width=Math.max(2,f*100)+'%';const t=$('#pt');if(t)t.textContent=q?`${Math.round(f*100)} %. No cierres Volare.`:'Listo.'},
+async baja(){S.ini='baja_';S.err=null;pinta();try{await sincroniza(0,INICIO.prog);if(!V)throw Object.assign(new Error(),{st:404});INICIO.sigue()}catch(e){const m=errRed(e);S.err=m[0]+'. '+m[1];pinta()}},
+sigue(){S.err=null;S.ini='quien';pinta()},async fin(){await cfg({listo:1});S={r:'hoy',intro:1};history.replaceState(limpio(),'');pinta();vozApp('inicio');finIntro()}};
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-k^="ini:soy:"]');if(b){await cfg({quien:b.dataset.k.slice(8)});S.ini=CFG.llave&&'PushManager'in window?'avisos':null;S.ini?pinta():INICIO.fin()}},true);
+const finIntro=()=>setTimeout(()=>{if(S.r==='hoy'&&S.intro){S.intro=0;if(!S.ven)pinta();else S.intro=0}},4200);
+/* ---------- Arranque ---------- */
+async function limpiaVieja(){try{indexedDB.deleteDatabase('volare');Object.keys(localStorage).filter(k=>/^volare_/.test(k)).forEach(k=>localStorage.removeItem(k));for(const c of await caches.keys())if(!c.startsWith('volare2-'))await caches.delete(c)}catch{}}
+(async()=>{$('#defs').innerHTML=DEFS()+'<style>'+cssAcciones()+'</style>';const t0=performance.now();$('#esp div').innerHTML=M('bienvenida');
+ await abre();CFG=await kv('cfg')||{};COLA=await kv('cola')||[];PRU=await kv('prueba')||null;limpiaVieja();
+ if('serviceWorker'in navigator){const habia=!!navigator.serviceWorker.controller;navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{document.addEventListener('visibilitychange',()=>document.visibilityState==='visible'&&r.update().catch(()=>{}))}).catch(()=>{});let ya=0;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(habia&&!ya){ya=1;AU.paused?location.reload():0}});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.plan&&plan(e.data.plan))ir({r:'plan',id:e.data.plan})})}
+ const q=new URLSearchParams(location.search);if(PRU&&PRU.viva)await abreViaje('prueba');if(!V)await recarga();
+ if(!CFG.listo&&!V)S.ini=inst()?'llave':'instala';else{const p=q.get('plan');S=p&&plan(p)?{r:'plan',id:p}:{r:'hoy',intro:1}}
+ history.replaceState({r:'hoy'},'','./');if(S.r==='plan')history.pushState(limpio(),'','./');pinta();
+ setTimeout(()=>{$('#esp').classList.add('va');setTimeout(()=>$('#esp').remove(),500);if(!S.ini){finIntro();if(!CFG.mudo&&S.r==='hoy'&&V){const m=momento(),p=m.en||(m.sig[0]&&U(m.sig[0])-m.t<2700?m.sig[0]:null);if(p&&CFG.dicho!==p.id){cfg({dicho:p.id});vozPlan(p)}else if(!p)vozApp('inicio')}}},Math.max(0,1900-(performance.now()-t0)));
+ setInterval(()=>{if(['hoy','mapa','viaje','plan'].includes(S.r)&&!S.ven&&!S.ini&&!$('.hoja')&&!S.intro)pinta()},30000);
+ const red=()=>{const x=navigator.onLine;if(x!==RED){RED=x;if(!S.ini&&!S.ven&&S.r==='hoy'&&!$('.hoja'))pinta()}if(x&&!S.ini){tasas();sincroniza()}};addEventListener('online',red);addEventListener('offline',red);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){programa();red();if(!S.ini&&!S.ven&&!$('.hoja')&&S.r==='hoy')pinta()}else if(AUK&&/^p-|^inicio/.test(AUK))callar()});if(!S.ini){tasas();sincroniza();programa()}
 })();
